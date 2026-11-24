@@ -5,7 +5,9 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.XR;
+#if UNITY_ANDROID || UNITY_STANDALONE_WIN || UNITY_EDITOR
 using UnityEngine.XR.OpenXR.Features.Meta;
+#endif
 
 namespace HmVr
 {
@@ -378,6 +380,7 @@ namespace HmVr
                 {
                     if (!d.running) continue;
                     if (d.TryGetDisplayRefreshRate(out float before)) RefreshHz = before;
+#if UNITY_ANDROID || UNITY_STANDALONE_WIN || UNITY_EDITOR
                     if (hz > 0 && d.TryGetSupportedDisplayRefreshRates(Unity.Collections.Allocator.Temp, out Unity.Collections.NativeArray<float> rates))
                     {
                         string list = "";
@@ -392,6 +395,7 @@ namespace HmVr
                         Debug.Log($"VrQuality: display refresh rates [{list.Trim()}], now {RefreshHz:0}, asking for {hz}");
                         if (best > 0f && Mathf.Abs(best - RefreshHz) > 0.5f && d.TryRequestDisplayRefreshRate(best)) RefreshHz = best;
                     }
+#endif
 
                     return;
                 }

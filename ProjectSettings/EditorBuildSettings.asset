@@ -5,9 +5,9 @@ EditorBuildSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 2
   m_Scenes:
-  - enabled: 0
-    path: Assets/VR-Bootstrap.unity
-    guid: 9fc0d4010bbf28b4594072e72b8655ab
+  - enabled: 1
+    path: Assets/Scenes/head-movement.unity
+    guid: 1e16f50ebf24cb944bceaefdd5c6667c
   m_configObjects:
     Unity.XR.Oculus.Settings: {fileID: 11400000, guid: d576551ab8530fb4d9a84573163b3a02, type: 2}
     Unity.XR.OpenVR.Settings: {fileID: 11400000, guid: d5ed0e52ed5ca754397ec34ed0d1005f, type: 2}
