@@ -17,7 +17,7 @@
     "com.unity.xr.management": "4.7.0",
     "com.unity.xr.meta-openxr": "2.6.1",
     "com.unity.xr.openxr": "1.18.0",
-    "net.kleinbeck.gaussians": "https://github.com/ninjamode/Unity-VR-Gaussian-Splatting.git#9675b7a60ab359f233f0e95671ae699bdf8b1e69",
+    "net.kleinbeck.gaussians": "https://github.com/ninjamode/Unity-VR-Gaussian-Splatting.git#b5d6a353b54f4d9203dcd919596bbb6e4717abee",
     "com.unity.modules.accessibility": "1.0.0",
     "com.unity.modules.adaptiveperformance": "1.0.0",
     "com.unity.modules.androidjni": "1.0.0",
