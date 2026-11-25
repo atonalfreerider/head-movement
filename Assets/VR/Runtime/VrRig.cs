@@ -354,26 +354,28 @@ namespace HmVr
         {
             if (fadeRenderer == null) return;
             fadeRenderer.enabled = a > 0.002f;
-            fadeMat.SetColor("_Tint", new Color(0f, 0f, 0.0f, Mathf.Clamp01(a)));
+            fadeMat.SetColor(VrDraw.TintId, new Color(0f, 0f, 0.0f, Mathf.Clamp01(a)));
         }
     }
 
     /// <summary>materials and primitives for the VR helpers (hands, rays, reticles)</summary>
     public static class VrDraw
     {
+        internal static readonly int TintId = Shader.PropertyToID("_Tint");
+        static readonly int ZTestId = Shader.PropertyToID("_ZTest");
         static Shader shader;
 
         public static Material Material(Color colour, bool onTop = false)
         {
             shader ??= Shader.Find("HeadMovement/VrUnlit");
             Material m = new(shader) { name = "VR unlit", hideFlags = HideFlags.DontSave };
-            m.SetColor("_Tint", colour);
-            m.SetFloat("_ZTest", onTop ? (float)UnityEngine.Rendering.CompareFunction.Always : (float)UnityEngine.Rendering.CompareFunction.LessEqual);
+            m.SetColor(TintId, colour);
+            m.SetFloat(ZTestId, onTop ? (float)UnityEngine.Rendering.CompareFunction.Always : (float)UnityEngine.Rendering.CompareFunction.LessEqual);
             m.renderQueue = 3950; // after the translucent avatars and the panels
             return m;
         }
 
-        public static void SetColour(Material m, Color c) => m.SetColor("_Tint", c);
+        public static void SetColour(Material m, Color c) => m.SetColor(TintId, c);
 
         static Mesh sphere;
 

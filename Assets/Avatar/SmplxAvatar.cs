@@ -342,18 +342,34 @@ public class SmplxAvatar : MonoBehaviour
         return shader;
     }
 
+    static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
+    static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    static readonly int LightInfluenceId = Shader.PropertyToID("_LightInfluence");
+    static readonly int OpacityId = Shader.PropertyToID("_Opacity");
+    static readonly int BlendAlphaId = Shader.PropertyToID("_BlendAlpha");
+    static readonly int PerPixelAlphaId = Shader.PropertyToID("_PerPixelAlpha");
+    static readonly int AlphaLutId = Shader.PropertyToID("_AlphaLut");
+    static readonly int HideFeetId = Shader.PropertyToID("_HideFeet");
+    static readonly int FootCutId = Shader.PropertyToID("_FootCut");
+    static readonly int SkelRefId = Shader.PropertyToID("_SkelRef");
+    static readonly int SkelCompId = Shader.PropertyToID("_SkelComp");
+    static readonly int UseVertexColorId = Shader.PropertyToID("_UseVertexColor");
+
+    static void InitMaterial(Material m, Texture tex, Color tint, float lightInfluence)
+    {
+        if (tex != null) m.SetTexture(BaseMapId, tex);
+        m.SetColor(BaseColorId, tint);
+        m.SetFloat(LightInfluenceId, lightInfluence);
+    }
+
     /// <summary>the two HM_AvatarLit materials of one translucent renderer: depth prepass (queue 2990) + colour (3000)</summary>
     static (Material depth, Material colour) NewMaterials(string name, Texture tex, Color tint, float lightInfluence)
     {
         Shader shader = AvatarShader();
         Material depth = new(shader) { name = $"{name} depth" };
         Material colour = new(shader) { name = name };
-        foreach (Material m in new[] { depth, colour })
-        {
-            if (tex != null) m.SetTexture("_BaseMap", tex);
-            m.SetColor("_BaseColor", tint);
-            m.SetFloat("_LightInfluence", lightInfluence);
-        }
+        InitMaterial(depth, tex, tint, lightInfluence);
+        InitMaterial(colour, tex, tint, lightInfluence);
 
         depth.SetShaderPassEnabled(ColourPass, false);
         depth.renderQueue = DepthQueue;
@@ -406,23 +422,31 @@ public class SmplxAvatar : MonoBehaviour
         ConcealScratch.Clear();
     }
 
+    void ApplyPairMaterial(Material m, float blendAlpha, float perPixel, Texture lut, float hideFeetVal, float skelComp)
+    {
+        if (m == null) return;
+        m.SetFloat(OpacityId, opacity);
+        // what the colour pass blends with for the displayed opacity: per pixel (LUT), this body's alpha, or raw
+        m.SetFloat(BlendAlphaId, blendAlpha);
+        m.SetFloat(PerPixelAlphaId, perPixel);
+        m.SetTexture(AlphaLutId, lut);
+        m.SetFloat(HideFeetId, hideFeetVal);
+        m.SetFloat(FootCutId, footCut);
+        m.SetFloat(SkelRefId, SkeletonStencilBit);
+        m.SetFloat(SkelCompId, skelComp);
+    }
+
     void SetPair(Material depth, Material colour, bool hideFeet)
     {
         // stencil test of the colour pass (HM_AvatarLit): NotEqual on this dancer's skeleton bit, or Always (off)
         bool overSkeleton = skeletonsOverBodies && opacity < SkeletonOverBodyBelowOpacity;
-        foreach (Material m in new[] { depth, colour })
-        {
-            if (m == null) continue;
-            m.SetFloat("_Opacity", opacity);
-            // what the colour pass blends with for the displayed opacity: per pixel (LUT), this body's alpha, or raw
-            m.SetFloat("_BlendAlpha", alphaMode == AlphaModes.Raw ? -1f : BlendAlpha);
-            m.SetFloat("_PerPixelAlpha", alphaMode == AlphaModes.Pixel ? 1f : 0f);
-            m.SetTexture("_AlphaLut", DisplayTransparency.AlphaLut());
-            m.SetFloat("_HideFeet", hideFeet ? 1f : 0f);
-            m.SetFloat("_FootCut", footCut);
-            m.SetFloat("_SkelRef", SkeletonStencilBit);
-            m.SetFloat("_SkelComp", overSkeleton ? (float)CompareFunction.NotEqual : (float)CompareFunction.Always);
-        }
+        float blendAlpha = alphaMode == AlphaModes.Raw ? -1f : BlendAlpha;
+        float perPixel = alphaMode == AlphaModes.Pixel ? 1f : 0f;
+        Texture lut = DisplayTransparency.AlphaLut();
+        float hideFeetVal = hideFeet ? 1f : 0f;
+        float skelComp = overSkeleton ? (float)CompareFunction.NotEqual : (float)CompareFunction.Always;
+        ApplyPairMaterial(depth, blendAlpha, perPixel, lut, hideFeetVal, skelComp);
+        ApplyPairMaterial(colour, blendAlpha, perPixel, lut, hideFeetVal, skelComp);
     }
 
     /// <summary>VIEWER_SPEC 3.2: Opacity is the opacity the SCREEN shows (0.35 = 65 % transparent); the colour pass blends
@@ -455,7 +479,9 @@ public class SmplxAvatar : MonoBehaviour
         if (r == null) throw new ArgumentNullException(nameof(r));
         Detach(r);
         (Material depth, Material colour) = NewMaterials($"{DancerRole} {r.name}", texture, tint, lightInfluence);
-        foreach (Material m in new[] { depth, colour }) m.SetFloat("_UseVertexColor", vertexColors ? 1f : 0f);
+        float useVc = vertexColors ? 1f : 0f;
+        depth.SetFloat(UseVertexColorId, useVc);
+        colour.SetFloat(UseVertexColorId, useVc);
         r.sharedMaterials = new[] { depth, colour };
         r.receiveShadows = false;
         attachments.Add(new Attachment { Renderer = r, Depth = depth, Colour = colour });

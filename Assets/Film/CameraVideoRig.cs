@@ -49,9 +49,17 @@ public sealed class CameraVideoRig : MonoBehaviour
         public Material ThumbMaterial;
     }
 
+    static readonly int AlphaId = Shader.PropertyToID("_Alpha");
+    static readonly int ZTestId = Shader.PropertyToID("_ZTest");
+    static readonly int ZWriteId = Shader.PropertyToID("_ZWrite");
+    static readonly int BlurUvId = Shader.PropertyToID("_BlurUV");
+    static readonly int DimId = Shader.PropertyToID("_Dim");
+
     readonly Dictionary<string, Phone> phones = new();
     readonly List<string> ids = new();
     readonly Vector3[] quad = new Vector3[4];
+    readonly Vector2[] fillUv = new Vector2[4];
+    readonly HashSet<string> shownSurfaces = new();
     readonly Vector2[] uvNormal = { new(0, 0), new(1, 0), new(1, 1), new(0, 1) };
     readonly Vector2[] uvMirror = { new(1, 0), new(0, 0), new(0, 1), new(1, 1) };
     Shader shader;
@@ -232,8 +240,8 @@ public sealed class CameraVideoRig : MonoBehaviour
     {
         Material m = new(VideoShader) { name = name, hideFlags = HideFlags.HideAndDontSave };
         m.renderQueue = queue;
-        m.SetFloat("_ZTest", (float)zTest);
-        m.SetFloat("_Alpha", 1f);
+        m.SetFloat(ZTestId, (float)zTest);
+        m.SetFloat(AlphaId, 1f);
         return m;
     }
 
@@ -423,7 +431,7 @@ public sealed class CameraVideoRig : MonoBehaviour
             videoPhone = p.Id;
         }
 
-        videoMaterial.SetFloat("_Alpha", Mathf.Clamp01(opacity));
+        videoMaterial.SetFloat(AlphaId, Mathf.Clamp01(opacity));
         videoRenderer.enabled = true;
         SetCover(p, opacity * Mathf.Clamp01(VideoCover));
         SetSideFill(p, opacity * (SideFillUnderCover ? 1f : 1f - Mathf.Clamp01(VideoCover)), over, pos, rot, hh, hw, c);
@@ -457,7 +465,7 @@ public sealed class CameraVideoRig : MonoBehaviour
         }
 
         coverMaterial.mainTexture = p.FullTexture;
-        coverMaterial.SetFloat("_Alpha", Mathf.Clamp01(alpha));
+        coverMaterial.SetFloat(AlphaId, Mathf.Clamp01(alpha));
         coverRenderer.enabled = true;
     }
 
@@ -495,8 +503,12 @@ public sealed class CameraVideoRig : MonoBehaviour
         float fv = Mathf.Clamp01(halfH / (hh * scale)); // the share of the picture's height the quad shows
         const float vCentre = 0.46f;
         float v0 = Mathf.Clamp(vCentre - fv * 0.5f, 0f, 1f - fv), v1 = v0 + fv;
+        fillUv[0] = new Vector2(0f, v0);
+        fillUv[1] = new Vector2(1f, v0);
+        fillUv[2] = new Vector2(1f, v1);
+        fillUv[3] = new Vector2(0f, v1);
         fillMesh.vertices = quad;
-        fillMesh.uv = new Vector2[] { new(0, v0), new(1, v0), new(1, v1), new(0, v1) };
+        fillMesh.uv = fillUv;
         fillMesh.bounds = new Bounds(centre, new Vector3(1000, 1000, 1000));
         if (fillPhone != p.Id)
         {
@@ -505,9 +517,9 @@ public sealed class CameraVideoRig : MonoBehaviour
         }
 
         // blur radius in texture units (about 5 % of the picture's width: the magnified frame is already soft), isotropic on the screen
-        fillMaterial.SetVector("_BlurUV", new Vector4(0.05f, 0.05f * p.Track.Aspect, 0f, 0f));
-        fillMaterial.SetFloat("_Dim", Mathf.Clamp01(dim));
-        fillMaterial.SetFloat("_Alpha", Mathf.Clamp01(opacity));
+        fillMaterial.SetVector(BlurUvId, new Vector4(0.05f, 0.05f * p.Track.Aspect, 0f, 0f));
+        fillMaterial.SetFloat(DimId, Mathf.Clamp01(dim));
+        fillMaterial.SetFloat(AlphaId, Mathf.Clamp01(opacity));
         fillRenderer.enabled = true;
     }
 
@@ -575,7 +587,7 @@ public sealed class CameraVideoRig : MonoBehaviour
     {
         lastSurfaceFrame = Time.frameCount;
         SurfacesDrawn.Clear();
-        HashSet<string> shown = null;
+        shownSurfaces.Clear();
         if (frustumLines == null)
         {
             frustumLineMaterial = GlowMesh.NewMaterial("Film frustum lines", 1.6f);
@@ -656,15 +668,15 @@ public sealed class CameraVideoRig : MonoBehaviour
             sv.Mesh.uv = uvNormal;
             sv.Mesh.bounds = new Bounds((tl + br) * 0.5f, new Vector3(1000, 1000, 1000));
             sv.Mat.mainTexture = p.FullTexture;
-            sv.Mat.SetFloat("_Alpha", alpha);
-            sv.Mat.SetFloat("_ZWrite", alpha >= 0.999f ? 1f : 0f);
+            sv.Mat.SetFloat(AlphaId, alpha);
+            sv.Mat.SetFloat(ZWriteId, alpha >= 0.999f ? 1f : 0f);
             sv.Renderer.enabled = true;
             float top = alpha * Mathf.Clamp01(tops != null && i < tops.Count ? tops[i] : 0f);
             sv.TopMat.mainTexture = p.FullTexture;
-            sv.TopMat.SetFloat("_Alpha", top);
+            sv.TopMat.SetFloat(AlphaId, top);
             sv.Top.enabled = top > 0.001f;
             SurfaceFill(sv, p, i, alpha, tl, tr, br, bl);
-            (shown ??= new HashSet<string>()).Add(cam);
+            shownSurfaces.Add(cam);
             SurfacesDrawn.Add((cam, alpha, tl, tr, br, bl));
         }
 
@@ -672,7 +684,7 @@ public sealed class CameraVideoRig : MonoBehaviour
         frustumLines.SetVisible(true);
         foreach (KeyValuePair<string, SurfaceView> kv in surfaceViews)
         {
-            if (shown != null && shown.Contains(kv.Key)) continue;
+            if (shownSurfaces.Contains(kv.Key)) continue;
             if (kv.Value.Renderer.enabled) kv.Value.Renderer.enabled = false;
             if (kv.Value.Top.enabled) kv.Value.Top.enabled = false;
             if (kv.Value.Fill != null && kv.Value.Fill.enabled) kv.Value.Fill.enabled = false;
@@ -713,13 +725,17 @@ public sealed class CameraVideoRig : MonoBehaviour
         float fv = Mathf.Clamp01(halfH / (hh * scale));
         const float vCentre = 0.46f;
         float v0 = Mathf.Clamp(vCentre - fv * 0.5f, 0f, 1f - fv), v1 = v0 + fv;
+        fillUv[0] = new Vector2(0f, v0);
+        fillUv[1] = new Vector2(1f, v0);
+        fillUv[2] = new Vector2(1f, v1);
+        fillUv[3] = new Vector2(0f, v1);
         sv.FillMesh.vertices = quad;
-        sv.FillMesh.uv = new Vector2[] { new(0, v0), new(1, v0), new(1, v1), new(0, v1) };
+        sv.FillMesh.uv = fillUv;
         sv.FillMesh.bounds = new Bounds(centre, new Vector3(1000, 1000, 1000));
         sv.FillMat.mainTexture = p.FullTexture;
-        sv.FillMat.SetVector("_BlurUV", new Vector4(0.05f, 0.05f * p.Track.Aspect, 0f, 0f));
-        sv.FillMat.SetFloat("_Dim", Mathf.Clamp01(dim));
-        sv.FillMat.SetFloat("_Alpha", Mathf.Clamp01(fillA));
+        sv.FillMat.SetVector(BlurUvId, new Vector4(0.05f, 0.05f * p.Track.Aspect, 0f, 0f));
+        sv.FillMat.SetFloat(DimId, Mathf.Clamp01(dim));
+        sv.FillMat.SetFloat(AlphaId, Mathf.Clamp01(fillA));
         sv.Fill.enabled = true;
     }
 
@@ -934,7 +950,7 @@ public sealed class CameraVideoRig : MonoBehaviour
         p.ThumbMesh.vertices = quad;
         p.ThumbMesh.uv = mirror ? uvMirror : uvNormal;
         p.ThumbMesh.bounds = new Bounds((tl + br) * 0.5f, new Vector3(1000, 1000, 1000));
-        p.ThumbMaterial.SetFloat("_Alpha", Mathf.Clamp01(alpha));
+        p.ThumbMaterial.SetFloat(AlphaId, Mathf.Clamp01(alpha));
         p.ThumbRenderer.enabled = true;
     }
 

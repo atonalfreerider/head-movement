@@ -1247,14 +1247,17 @@ public partial class HairStrands : MonoBehaviour
         return true;
     }
 
+    static readonly int HairOpacityId = Shader.PropertyToID("_Opacity");
+    static readonly int HairTipGlowId = Shader.PropertyToID("_TipGlow");
+
     public void ApplyLook()
     {
-        if (colourMaterial != null) colourMaterial.SetFloat("_Opacity", Opacity);
-        if (glowMaterial != null) glowMaterial.SetFloat("_TipGlow", TipGlow * GlowFade);
+        if (colourMaterial != null) colourMaterial.SetFloat(HairOpacityId, Opacity);
+        if (glowMaterial != null) glowMaterial.SetFloat(HairTipGlowId, TipGlow * GlowFade);
         if (ribbonMaterial != null)
         {
-            ribbonMaterial.SetFloat("_TipGlow", TipGlow);
-            ribbonMaterial.SetFloat("_Opacity", Opacity);
+            ribbonMaterial.SetFloat(HairTipGlowId, TipGlow);
+            ribbonMaterial.SetFloat(HairOpacityId, Opacity);
         }
     }
 

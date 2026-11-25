@@ -96,6 +96,7 @@ namespace HmSplats
         quaternion hairSimHeadRot, lastSimHeadRot;
         int hairKernel = -1, segKernel = -1;
         bool appliedHairLive;
+        string hairLiveStatus;
         TextAsset floatSplats, floatSh;
         ComputeShader compute;
         int kernel = -1;
@@ -286,6 +287,7 @@ namespace HmSplats
                 }
 
                 hairBindBuffer.SetData(g);
+                hairLiveStatus = $"live: {hb.Bound} hair Gaussians on {hb.Guides} strands (rest diff {hb.RestDiffMaxMm:0.000} mm)";
                 if (hb.RestDiffMaxMm > 1f) Debug.LogWarning($"{name}: the hair simulation's rest differs from the binding's by {hb.RestDiffMaxMm:0.0} mm (re-bind: dancecap mono4d.recap_splat_hair)");
             }
 
@@ -437,7 +439,7 @@ namespace HmSplats
                 compute.SetVector(Face2Id, HairBinding.FaceOn ? (Vector4)HairBinding.Face2 : Vector4.zero);
                 compute.Dispatch(hairKernel, (HairBinding.Bound + 63) / 64, 1, 1);
                 HairFrames++;
-                HairStatus = $"live: {HairBinding.Bound} hair Gaussians on {HairBinding.Guides} strands (rest diff {HairBinding.RestDiffMaxMm:0.000} mm)";
+                HairStatus = hairLiveStatus;
             }
             else if (HairBinding != null && HairSource != null && HairStatus.StartsWith("live"))
             {

@@ -313,7 +313,7 @@ public class Dancer : MonoBehaviour
         if (shader == null) shader = Shader.Find("HeadMovement/SkeletonStencil");
         if (shader == null) return null;
         Material m = new(shader) { name = $"{role} skeleton stencil", renderQueue = 2001 }; // right after the opaque lines
-        m.SetFloat("_SkelRef", SkeletonStencilBit(role));
+        m.SetFloat(SkelRefId, SkeletonStencilBit(role));
         m.SetShaderPassEnabled("SRPDefaultUnlit", skeletonStencilOn);
         skeletonStencil[i] = m;
         return m;
@@ -342,6 +342,13 @@ public class Dancer : MonoBehaviour
     }
 
     // ------------------------------------------------------------------ solid skeleton (VR)
+
+    static readonly int SkelRefId = Shader.PropertyToID("_SkelRef");
+    static readonly int SrcBlendId = Shader.PropertyToID("_SrcBlend");
+    static readonly int DstBlendId = Shader.PropertyToID("_DstBlend");
+    static readonly int OnTopId = Shader.PropertyToID("_OnTop");
+    static readonly int ZWriteId = Shader.PropertyToID("_ZWrite");
+    static readonly int ZTestId = Shader.PropertyToID("_ZTest");
 
     /// <summary>render queue of the over-the-bodies pass of the solid skeleton: after the translucent bodies (2990-3022) and the hair, before the VR panels (3900)</summary>
     public const int SolidOnTopQueue = 3100;
@@ -385,11 +392,11 @@ public class Dancer : MonoBehaviour
         }
 
         Material m = new(shader) { name = onTop ? "skeleton solid (over the bodies)" : "skeleton solid" };
-        m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.One);
-        m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.Zero);
-        m.SetFloat("_OnTop", onTop ? 1f : 0f);
-        m.SetFloat("_ZWrite", onTop ? 0f : 1f);
-        m.SetFloat("_ZTest", onTop ? (float)UnityEngine.Rendering.CompareFunction.Always : (float)UnityEngine.Rendering.CompareFunction.LessEqual);
+        m.SetFloat(SrcBlendId, (float)UnityEngine.Rendering.BlendMode.One);
+        m.SetFloat(DstBlendId, (float)UnityEngine.Rendering.BlendMode.Zero);
+        m.SetFloat(OnTopId, onTop ? 1f : 0f);
+        m.SetFloat(ZWriteId, onTop ? 0f : 1f);
+        m.SetFloat(ZTestId, onTop ? (float)UnityEngine.Rendering.CompareFunction.Always : (float)UnityEngine.Rendering.CompareFunction.LessEqual);
         m.renderQueue = onTop ? SolidOnTopQueue : (int)UnityEngine.Rendering.RenderQueue.Geometry;
         solidMaterials[i] = m;
         return m;
@@ -398,10 +405,11 @@ public class Dancer : MonoBehaviour
     void ApplySkeletonMaterials()
     {
         Material depth = solidSkeleton ? SolidMaterial(false) : null, over = solidSkeleton ? SolidMaterial(true) : null;
+        Material[] solidPair = depth != null && over != null ? new[] { depth, over } : null;
         foreach (LineRenderer line in SkeletonLines())
         {
             if (line == null) continue;
-            if (depth != null && over != null) line.sharedMaterials = new[] { depth, over };
+            if (solidPair != null) line.sharedMaterials = solidPair;
             else if (classicMaterials.TryGetValue(line, out Material[] classic)) line.sharedMaterials = classic;
         }
     }
@@ -425,10 +433,10 @@ public class Dancer : MonoBehaviour
 
         Material depth = solidMaterials[0], over = solidMaterials[1];
         solidOk = solidSkeleton && depth != null && over != null && alpha >= 0.999f
-                  && depth.renderQueue < 2500 && depth.GetFloat("_ZWrite") > 0.5f && depth.GetFloat("_DstBlend") < 0.5f
-                  && over.renderQueue >= 3000 && over.GetFloat("_DstBlend") < 0.5f;
+                  && depth.renderQueue < 2500 && depth.GetFloat(ZWriteId) > 0.5f && depth.GetFloat(DstBlendId) < 0.5f
+                  && over.renderQueue >= 3000 && over.GetFloat(DstBlendId) < 0.5f;
         string One(Material m) => m == null ? "none"
-            : $"{m.shader.name} queue {m.renderQueue} blend {(UnityEngine.Rendering.BlendMode)(int)m.GetFloat("_SrcBlend")}/{(UnityEngine.Rendering.BlendMode)(int)m.GetFloat("_DstBlend")} zwrite {m.GetFloat("_ZWrite"):0} ztest {(UnityEngine.Rendering.CompareFunction)(int)m.GetFloat("_ZTest")}";
+            : $"{m.shader.name} queue {m.renderQueue} blend {(UnityEngine.Rendering.BlendMode)(int)m.GetFloat(SrcBlendId)}/{(UnityEngine.Rendering.BlendMode)(int)m.GetFloat(DstBlendId)} zwrite {m.GetFloat(ZWriteId):0} ztest {(UnityEngine.Rendering.CompareFunction)(int)m.GetFloat(ZTestId)}";
         string beads = "";
         foreach (Dancer d in LiveDancers)
         {
