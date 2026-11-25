@@ -25,6 +25,16 @@ namespace HmVr.Editor
         [MenuItem("Head Movement/VR/Build Windows (PC VR)")]
         public static void MenuWindows() => Debug.Log(Build("windows", "Builds/vr", false, false));
 
+        /// <summary>Parameterless entry point for Unity -batchmode -executeMethod HmVr.Editor.VrBuild.BuildQuestReleaseBatch.</summary>
+        public static void BuildQuestReleaseBatch()
+        {
+            System.Text.StringBuilder brandLog = new();
+            VrBranding.Apply(brandLog);
+            Debug.Log("[VrBuild] Branding:\n" + brandLog);
+            string res = Build("android", "Builds/quest", false, true);
+            Debug.Log("[VrBuild] " + res);
+        }
+
         [CliCommand("hm_vr_build", "Build the viewer: --target windows|android --output <folder under Builds/> --development true|false --allow_switch true (android only: switches the build target)")]
         public static string Cli(
             [CliArg("target", "windows | android")] string target = "windows",
