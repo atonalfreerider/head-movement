@@ -331,11 +331,23 @@ public sealed class SmplxRuntimeIk : MonoBehaviour
     readonly Dictionary<Role, DancerState> dancers = new();
     readonly List<SmplxRuntimeIkSolver.Capsule> capsuleBufLead = new(4);
     readonly List<SmplxRuntimeIkSolver.Capsule> capsuleBufFollow = new(4);
+    readonly Vector3[] probeBuf = new Vector3[3];
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     static void HookAvatarsLoaded()
     {
         Instance = null;
+        // Honour optional command-line flag `-hmik off|on` (useful for Quest 3 A/B review builds)
+        Enabled = true;
+        string[] args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], "-hmik", StringComparison.OrdinalIgnoreCase))
+            {
+                string v = args[i + 1].Trim().ToLowerInvariant();
+                Enabled = !(v == "off" || v == "false" || v == "0");
+            }
+        }
         HeadMovement.AvatarsLoaded -= OnAvatarsLoaded;
         HeadMovement.AvatarsLoaded += OnAvatarsLoaded;
     }
@@ -359,6 +371,7 @@ public sealed class SmplxRuntimeIk : MonoBehaviour
             if (kv.Value == null) continue;
             dancers[kv.Key] = BuildDancerState(kv.Key, kv.Value);
         }
+        Debug.Log($"[SmplxRuntimeIk] bound {dancers.Count} avatar(s) (enabled={Enabled}, floor={EnableFloorGrounding}, partner={EnablePartnerContacts})");
     }
 
     static DancerState BuildDancerState(Role role, SmplxAvatar avatar)
@@ -738,16 +751,16 @@ public sealed class SmplxRuntimeIk : MonoBehaviour
         // Escape direction points back toward the owning dancer's shoulder/elbow side (near surface!)
         Vector3 escapeHint = ((0.6f * elbow.position + 0.4f * shoulder.position) - partnerMid);
 
-        // Check palm, wrist, and forearm midpoint; apply the largest required outward push
-        Vector3 palm = PalmWorldPos(ds, isLeft);
-        Vector3 forearmMid = Vector3.Lerp(elbow.position, wrist.position, 0.65f);
+        // Check palm, wrist, and forearm midpoint (0-GC using probeBuf); apply largest required outward push
+        probeBuf[0] = PalmWorldPos(ds, isLeft);
+        probeBuf[1] = wrist.position;
+        probeBuf[2] = Vector3.Lerp(elbow.position, wrist.position, 0.65f);
         Vector3 bestDelta = Vector3.zero;
         bool anyPushed = false;
 
-        Vector3[] probes = { palm, wrist.position, forearmMid };
-        for (int k = 0; k < probes.Length; k++)
+        for (int k = 0; k < 3; k++)
         {
-            Vector3 p = probes[k];
+            Vector3 p = probeBuf[k];
             Vector3 resolved = SmplxRuntimeIkSolver.ResolveHandAgainstCapsules(
                 p, partnerCaps, HandTorsoMarginM, MaxHandPushM, out _, out bool pushed, escapeHint);
             if (pushed)
