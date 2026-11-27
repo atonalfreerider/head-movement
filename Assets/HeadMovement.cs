@@ -12,8 +12,6 @@ using VRTKLite.Controllers;
 [RequireComponent(typeof(ContactDetection))]
 public class HeadMovement : MonoBehaviour
 {
-    static readonly string assetPath = HmData.Root;
-
     public static HeadMovement Instance;
 
     /// <summary>set by the film library screen (Assets/FilmLibrary): while it covers the viewer the IMGUI HUD and the lesson keys stay quiet</summary>
@@ -91,15 +89,40 @@ public class HeadMovement : MonoBehaviour
     /// <summary>fires after a capture's avatars (and hair) exist, before its audio loads - attachments (shoes) hook here</summary>
     public static event Action<HeadMovement> AvatarsLoaded;
 
-    string[] captures;
+    /// <summary>the capture NAMES the viewer knows (folders of HmData.Root and of the downloaded classes; HmData.CaptureDir finds the folder)</summary>
+    string[] captures = Array.Empty<string>();
+
+    /// <summary>re-reads the capture folders: HmData.Root's (minus the film library's own folder) merged with the capture folders of
+    /// every complete downloaded class (hm_classes), one entry per name (hm_data wins: HmData.CaptureDir), sorted</summary>
+    public void RescanCaptures()
+    {
+        List<string> names = new();
+        try
+        {
+            string root = HmData.Root;
+            // the film library's own folder (StreamingAssets/library: library.json, thumbnails) is not a capture
+            if (Directory.Exists(root))
+            {
+                names.AddRange(Directory.GetDirectories(root).Select(Path.GetFileName)
+                    .Where(n => !string.Equals(n, LibraryData.FolderName, StringComparison.OrdinalIgnoreCase)));
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"HeadMovement: the data folder could not be listed: {e.Message}");
+        }
+
+        foreach (string cls in HmData.ClassDirs()) names.AddRange(HmData.CaptureDirsOfClass(cls).Select(Path.GetFileName));
+        captures = names.Where(n => !string.IsNullOrEmpty(n)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    float lastMissRescan = -10f;
 
     void Awake()
     {
         Instance = this;
-        // the film library's own folder (StreamingAssets/library: library.json, thumbnails) is not a capture
-        captures = Directory.GetDirectories(assetPath)
-            .Where(d => !string.Equals(Path.GetFileName(d), LibraryData.FolderName, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToArray();
+        RescanCaptures();
 
         floorPatterns = gameObject.AddComponent<FloorPatterns>();
         floorGrid = new GameObject("Floor").AddComponent<FloorGrid>();
@@ -157,7 +180,7 @@ public class HeadMovement : MonoBehaviour
         nextRigSearch = Time.unscaledTime + 1f;
     }
 
-    public IReadOnlyList<string> CaptureNames => captures.Select(Path.GetFileName).ToList();
+    public IReadOnlyList<string> CaptureNames => captures.ToList();
 
     // ---- read-only accessors for the dance layers (Assets/Tour/DanceLayers.cs, VIEWER_SPEC v3) ----
     public CaptureManifest Manifest => manifest;
@@ -357,7 +380,15 @@ public class HeadMovement : MonoBehaviour
     /// <summary>load a capture by folder name (CLI playtests, menus)</summary>
     public bool LoadCapture(string folderName)
     {
-        int index = Array.FindIndex(captures, c => string.Equals(Path.GetFileName(c), folderName, StringComparison.OrdinalIgnoreCase));
+        int index = Array.FindIndex(captures, c => string.Equals(c, folderName, StringComparison.OrdinalIgnoreCase));
+        if (index < 0 && Time.realtimeSinceStartup - lastMissRescan > 0.5f)
+        {
+            // a class downloaded since the last scan (ClassSync): look once more (at most twice a second: a director retries every frame)
+            lastMissRescan = Time.realtimeSinceStartup;
+            RescanCaptures();
+            index = Array.FindIndex(captures, c => string.Equals(c, folderName, StringComparison.OrdinalIgnoreCase));
+        }
+
         if (index < 0) return false;
         LoadCapture(index);
         return true;
@@ -436,7 +467,7 @@ public class HeadMovement : MonoBehaviour
     {
         try
         {
-            CaptureLoading?.Invoke(Path.GetFileName(captures[selection]));
+            CaptureLoading?.Invoke(captures[selection]);
         }
         catch (Exception e)
         {
@@ -466,9 +497,9 @@ public class HeadMovement : MonoBehaviour
         externalAudioTime = float.NaN; // a new capture is never externally driven until its director says so
         loopMeasure = false;
 
-        LoadTrace.Begin(Path.GetFileName(captures[selection]));
+        LoadTrace.Begin(captures[selection]);
         if (!async) LoadPrefetch.Clear();
-        manifest = CaptureManifest.Load(captures[currentFolder]);
+        manifest = CaptureManifest.Load(HmData.CaptureDir(captures[currentFolder]));
         Fps = manifest.fps;
         Stage(0.02f, "capture manifest");
         string leadJoints = manifest.JointsPath(Role.Lead), followJoints = manifest.JointsPath(Role.Follow);
@@ -937,7 +968,7 @@ public class HeadMovement : MonoBehaviour
         SetToFrameNumber();
         FeedCamera();
         if (cameraControl != null) cameraControl.SnapFollow(); // a new capture is a cut
-        Debug.Log($"Loaded performance: {captures[currentFolder]}");
+        Debug.Log($"Loaded performance: {HmData.CaptureDir(captures[currentFolder])}");
     }
 
     static List<List<Vector3>> ReadPoses(string jsonPath)
@@ -1580,7 +1611,7 @@ public class HeadMovement : MonoBehaviour
     /// <summary>the capture folders the HUD list and the digit keys offer: the film library's playable captures when the viewer has a
     /// library (StreamingAssets/library/library.json), every capture folder otherwise. hm_load, hm_film_show and the other developer
     /// commands are not restricted by it.</summary>
-    string[] PickerCaptures() => LibraryData.PickerCaptureNames() ?? captures.Select(Path.GetFileName).ToArray();
+    string[] PickerCaptures() => LibraryData.PickerCaptureNames() ?? captures.ToArray();
 
     /// <summary>nearest pose frame to the audio clock (binary search over the capture's real frame times)</summary>
     int GetFrameNumber() => timeline.FrameAt(audioSource.time);

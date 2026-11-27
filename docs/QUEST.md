@@ -172,6 +172,7 @@ never while someone wears it. *The app closed after a few minutes*: leaving to t
 | Quest quality tier | `VrQuality`, `VrSettings` | device log: hair on (levels), MSAA 4x on a Quest 3, 72 fps in the lessons (see section 0 and NOTES_X3) |
 | Data root for Android | `HmData` | trivial; untested on a device |
 | Data layout and adb push | `Tools/deploy_data.ps1` | verified (layout); push untested |
+| Class downloads from the PC shelf (`hm_classes`, Classes panel, Sync) | `Assets/FilmLibrary/ClassSync`, `VrMenu` | EditMode tests (diff, sha256, install, removal, merge, URL policy); untested on a headset |
 | Windows (PC VR) build | `hm_vr_build` | see section 6 |
 | Android build | `hm_vr_build --target android` | built and installed on a Quest 2 and a Quest 3 (section 0) |
 
@@ -382,3 +383,49 @@ shows the `VrMode:` lines.
 - Panels are drawn over the dancers (they sort after the translucent avatars); the film's 3D call-outs use an always-on-top shader and can
   draw over a panel.
 - The passthrough placement is fixed and moves only with a two-hand pinch-drag (section 0); there is no Meta spatial anchor and no scene-model alignment, so a recentre of the headset's tracking space moves the dance with it.
+
+## 9. Downloaded classes (`hm_classes`): pairing, the Classes panel, Sync
+
+Classes recorded with ClassCap and published on the PC (dancecap `docs/REMOTE_AND_HEADSET.md` §5, HTTP contract §11) are downloaded by the
+viewer itself into `/sdcard/Android/data/com.headmovement.viewer/files/hm_classes/` (`HmData.Classes`), next to `hm_data`, never inside it:
+`Tools/deploy_data.ps1 -Push` wipes and refills `hm_data` only and leaves `hm_classes` alone. Layout: README "Downloaded classes".
+
+**Pairing (once, by USB).** Install the viewer and start it once (it creates `hm_classes` itself, so the folder is the app's own), then on the PC:
+
+```bash
+adb -s <quest-serial> install -r -g Builds/quest/headmovement.apk
+cd ~/Projects/HeadMovement/dancecap
+../.venv/bin/python -m dancecap.intake_server pair-headset --name quest3 --tier quest_10k --adb <quest-serial> \
+    --url https://hm-pc.<tailnet>.ts.net:8443 --url http://127.0.0.1:8800
+```
+
+This writes `hm_classes/sync.json` (`{"schema":1,"headset","urls":[...],"token":"hmq_..."}`). The token lives only there (never in
+`quest_settings.json`) and is never logged. Revoke with `python -m dancecap.intake_server pair --revoke quest3`. If the menu says
+*hm_classes is not writable*, the shell made the folder before the app did: `adb shell chmod 777 /sdcard/Android/data/com.headmovement.viewer/files/hm_classes`.
+
+**Addresses, in order** (the first whose `GET /v1/health` answers within 3 s is used):
+1. `https://hm-pc.<tailnet>.ts.net:8443`: when the Quest runs Tailscale (optional; sideload the Tailscale Android APK and sign in with your
+   tailnet account), at home or away.
+2. `http://127.0.0.1:8800`: at the desk, with the Quest on USB and `adb -s <quest-serial> reverse tcp:8800 tcp:8800`.
+
+Plain http is accepted only to 127.0.0.1 / localhost (`ClassSyncCore.UrlAllowed`); any other http address in `sync.json` is skipped. The
+Android build keeps `insecureHttpOption: 0` and declares INTERNET explicitly (`ForceInternetPermission: 1`).
+
+**In the headset.** The menu footer has **Classes** and **Sync classes**. Classes swaps the film cards for a list of every class on the PC
+shelf for this headset's tier: its title, its state (*Available*, *Queued*, *Downloading 40%*, *On headset*, *Failed: why*) and a
+**Download** / **Remove** button (Download marks it wanted on the PC, `POST /v1/headset/want`, and syncs; Remove deletes it from the headset
+at once and unmarks it). Not paired: the panel says *Not paired: plug into the PC and run pair-headset*. A class sent from the phone
+(ClassCap > Classes > Send to headset) is already wanted and arrives at the next sync. Syncs run at start (when paired), from the buttons,
+and every 5 minutes while the menu is open; one at a time.
+
+**A sync** (`ClassSync`, `ClassSyncCore`): the catalog; the classes no longer wanted (or gone from the catalog) are deleted, except the one
+playing; for each wanted class whose installed version differs, its manifest, then each file: a blob already on the headset (same sha256 in
+another class) is copied, a partial file in `.tmp_<class_id>_<version>/` is resumed (`Range: bytes=<n>-`), the rest downloaded; a free-space
+check (the bytes to write + 64 MB) comes first. Every file is checked against its sha256; a mismatch deletes that file and installs nothing
+(the next sync fetches it again). Then `manifest.json`, `library_entry.json` (last), and the folder swap (the old version moved aside, the new
+one moved in, the old one deleted); then `POST /v1/headset/report` (installed versions, free bytes, app version). The film cards pick the new
+class up within a second (`LibraryData.StampOf` watches `hm_classes`); downloaded cards carry a small *Downloaded* tag. A class without
+splats (published before its splat step) plays with the mesh avatars.
+
+Logs: `adb logcat -s Unity | grep ClassSync`.
+

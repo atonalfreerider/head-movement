@@ -26,6 +26,9 @@ The output folder is what HmData.Root points at: copy it into a Windows build's 
 (Android/data/com.headmovement.viewer/files/hm_data on the headset). Nothing here is committed (the data is private: keep -Out under Builds/).
 
 adb is found in the Unity editor's Android module (platform-tools). The headset needs USB debugging on and the PC authorised.
+
+-Push replaces .../files/hm_data only. The classes the viewer downloads itself (.../files/hm_classes: sync.json from dancecap's
+pair-headset, one folder per class; docs/QUEST.md section 9) are never touched by this script.
 #>
 param(
     [string]$Out = "Builds/data",

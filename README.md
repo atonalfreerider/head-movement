@@ -81,3 +81,25 @@ moves/                    dance-move timeline, graph path and fingerprint (optio
 Folders are listed alphabetically on the number keys. See [docs/VIEWER_SPEC.md](docs/VIEWER_SPEC.md) for the full contract,
 [docs/SPLAT_DANCERS.md](docs/SPLAT_DANCERS.md) for the splat dancers (they need D3D12 in the Editor: start it with
 `-force-d3d12`), and [docs/FILM_LIBRARY.md](docs/FILM_LIBRARY.md) for the rendered films.
+
+### Downloaded classes (`hm_classes`)
+
+Classes recorded with ClassCap (the Pixel app) and published on the PC (dancecap `docs/REMOTE_AND_HEADSET.md` §5) arrive in a second
+folder beside the data root, `HmData.Classes`: `Android/data/com.headmovement.viewer/files/hm_classes` on the headset,
+`Builds/classes` in the editor and a desktop build, or `HM_CLASSES` when set:
+
+```
+hm_classes/sync.json                     the PC's addresses and this headset's hmq_ token (written by pair-headset; never logged)
+hm_classes/<class_id>/manifest.json      the file list it was installed from (path, sha256, size)
+hm_classes/<class_id>/<capture>/...      one capture folder (capture.json, audio, smplx bins, one splat set: splats/quest_10k)
+hm_classes/<class_id>/films/<class_id>/  direction.json, audio/<name>_mix.wav, chapters.json
+hm_classes/<class_id>/thumbs/<class_id>.jpg
+hm_classes/<class_id>/library_entry.json the menu card (library.json entry fields, paths relative to the class folder), written last
+hm_classes/.tmp_<class_id>_<version>/    a download in progress (resumed)
+```
+
+The viewer merges them: `HeadMovement` lists the capture folders of the data root and of every complete class (a class folder with
+`library_entry.json`), `HmData.CaptureDir(name)` prefers the data root's folder, and `LibraryData` adds each class's card after
+`library.json`'s films (an id `library.json` already has wins). A class without splats plays with the mesh avatars. In VR the menu's
+**Classes** button lists the classes on the PC shelf (Download / Remove, Sync); see [docs/QUEST.md](docs/QUEST.md) section 9.
+`Tools/deploy_data.ps1 -Push` replaces `hm_data` only and leaves `hm_classes` alone.

@@ -12,7 +12,8 @@ namespace HmVr
     /// length, chapter count, a Play button; a film whose files are missing says Processing and cannot be started), on an arc at arm's
     /// length in front of the user, a footer for the mode switches, and a loading panel while a lesson loads. Targets are 5-6 cm high with
     /// 3 cm between them; the cards are poked or pointed at and pinched. Seated or standing: the arc follows the user's gaze when they turn
-    /// away from it. Opened over a lesson (the wrist button) it adds Resume and Back to library.
+    /// away from it. Opened over a lesson (the wrist button) it adds Resume and Back to library. The footer's Classes button swaps the
+    /// cards for the Classes panel: the classes on the PC shelf (ClassSync) with Download / Remove and a Sync button.
     /// </summary>
     [DefaultExecutionOrder(160)]
     [AddComponentMenu("")]
@@ -37,7 +38,17 @@ namespace HmVr
 
         readonly List<Card> cards = new();
         VrPanel header, footer, loading;
-        VrWidget footerNote, loadTitle, loadStatus, loadBar, handedBtn, resumeBtn, libraryBtn, exitBtn, viewBtn, hairBtn;
+        VrWidget footerNote, loadTitle, loadStatus, loadBar, handedBtn, resumeBtn, libraryBtn, exitBtn, viewBtn, hairBtn, classesBtn;
+
+        // the Classes panel (ClassSync): one row per class of the PC shelf
+        public const float ClassesW = 900f, ClassesH = 540f;
+        const int ClassRows = 5;
+        VrPanel classesPanel;
+        VrWidget classesStatus;
+        readonly List<(ClassSync.ClassState state, VrWidget stateLabel, VrWidget action)> classRows = new();
+        int classesRevision = -1, classesPage;
+        bool classesPaired;
+        public bool ClassesOpen { get; private set; }
         string signature;
         float menuYawDeg;
         bool placed, loadPlaced, wasFacing;
@@ -73,6 +84,9 @@ namespace HmVr
             loadStatus = loading.AddLabel("status", "", new Rect(-290f, -30f, 580f, 50f), 24f, VrStyle.Muted, TextAnchor.MiddleCenter, false, true);
             loadBar = loading.AddBox("bar back", new Rect(-250f, -78f, 500f, 10f), new Color(1f, 1f, 1f, 0.15f));
             loading.AddBox("bar fill", new Rect(-250f, -78f, 140f, 10f), VrStyle.Accent);
+            classesPanel = VrPanel.Create("VR classes", new Vector2(ClassesW, ClassesH), transform);
+            classesPanel.Background.color = new Color(0.082f, 0.094f, 0.129f, 0.97f);
+            classesPanel.Alpha = 0f;
             SetAll(false);
         }
 
@@ -89,21 +103,26 @@ namespace HmVr
         {
             VrPanel.ClearWidgets(footer);
             float w = FooterW;
-            // two rows of three big buttons, kept narrow so the pointing ray to a corner button does not pass behind the outer cards
-            const float bw = 330f, gap = 20f, rowA = 42f, rowB = -30f;
-            float x0 = -(bw + gap);
-            resumeBtn = footer.AddButton("resume", "Resume lesson", VrPanel.R(x0, rowA, bw, 58f), () => Close(), 25f);
-            libraryBtn = footer.AddButton("back to library", "Back to library", VrPanel.R(x0 + bw + gap, rowA, bw, 58f), () => VrFilm.BackToLibrary(), 25f);
+            // two rows of four buttons, kept narrow so the pointing ray to a corner button does not pass behind the outer cards
+            const float bw = 250f, gap = 16f, rowA = 42f, rowB = -30f;
+            float x0 = -1.5f * (bw + gap);
+            resumeBtn = footer.AddButton("resume", "Resume lesson", VrPanel.R(x0, rowA, bw, 58f), () => Close(), 24f);
+            libraryBtn = footer.AddButton("back to library", "Back to library", VrPanel.R(x0 + bw + gap, rowA, bw, 58f), () => VrFilm.BackToLibrary(), 24f);
             // passthrough is always on (owner 2026-11-16): the view button only reports it
-            viewBtn = footer.AddButton("view mode", "", VrPanel.R(x0 + 2f * (bw + gap), rowA, bw, 58f), () => { }, 23f);
+            viewBtn = footer.AddButton("view mode", "", VrPanel.R(x0 + 2f * (bw + gap), rowA, bw, 58f), () => { }, 22f);
             viewBtn.LabelFunc = ViewLabel;
             viewBtn.Enabled = () => false;
-            hairBtn = footer.AddButton("hair level", "", VrPanel.R(x0, rowB, bw, 58f), () => VrQuality.SetHair(VrQuality.NextHairLevel(VrQuality.Hair)), 23f);
+            classesBtn = footer.AddButton("classes", "Classes", VrPanel.R(x0 + 3f * (bw + gap), rowA, bw, 58f), ToggleClasses, 24f);
+            classesBtn.LabelFunc = () => ClassesOpen ? "Back to films" : "Classes";
+            hairBtn = footer.AddButton("hair level", "", VrPanel.R(x0, rowB, bw, 58f), () => VrQuality.SetHair(VrQuality.NextHairLevel(VrQuality.Hair)), 22f);
             hairBtn.LabelFunc = () => VrQuality.Current == VrQuality.Tier.Quest ? "Hair: " + VrQuality.Hair : "Hair: PC";
             hairBtn.Enabled = () => VrQuality.Current == VrQuality.Tier.Quest;
-            handedBtn = footer.AddButton("handedness", "", VrPanel.R(x0 + bw + gap, rowB, bw, 58f), () => ToggleHanded(), 23f);
-            handedBtn.LabelFunc = () => LeftHanded() ? "Pointing: left hand" : "Pointing: right hand";
-            exitBtn = footer.AddButton("exit vr", Application.platform == RuntimePlatform.Android ? "Quit" : "Exit VR", VrPanel.R(x0 + 2f * (bw + gap), rowB, bw, 58f), () => OnExitVr(), 25f);
+            handedBtn = footer.AddButton("handedness", "", VrPanel.R(x0 + bw + gap, rowB, bw, 58f), () => ToggleHanded(), 20f);
+            handedBtn.LabelFunc = () => LeftHanded() ? "Pointing: left" : "Pointing: right";
+            exitBtn = footer.AddButton("exit vr", Application.platform == RuntimePlatform.Android ? "Quit" : "Exit VR", VrPanel.R(x0 + 2f * (bw + gap), rowB, bw, 58f), () => OnExitVr(), 24f);
+            VrWidget syncBtn = footer.AddButton("sync", "Sync", VrPanel.R(x0 + 3f * (bw + gap), rowB, bw, 58f), SyncClasses, 24f);
+            syncBtn.LabelFunc = () => ClassSync.Instance != null && ClassSync.Instance.Busy ? "Syncing..." : "Sync classes";
+            syncBtn.Enabled = () => ClassSync.Instance != null && ClassSync.Instance.Paired;
             footerNote = footer.AddLabel("note", "", VrPanel.R(0f, -80f, w - 40f, 30f), 20f, VrStyle.Amber, TextAnchor.MiddleCenter);
         }
 
@@ -134,6 +153,7 @@ namespace HmVr
         public void Close()
         {
             IsOpen = false;
+            ClassesOpen = false;
             if (pausedByOverlay)
             {
                 pausedByOverlay = false;
@@ -148,6 +168,117 @@ namespace HmVr
             header.Alpha = on ? 1f : 0f;
             footer.Alpha = on ? 1f : 0f;
             foreach (Card c in cards) c.Panel.Alpha = on ? 1f : 0f;
+            if (classesPanel != null) classesPanel.Alpha = on && ClassesOpen ? 1f : 0f;
+        }
+
+        // ------------------------------------------------------------------ the Classes panel (ClassSync)
+
+        public void ToggleClasses()
+        {
+            ClassesOpen = !ClassesOpen;
+            classesRevision = -1;
+            if (ClassesOpen && ClassSync.Instance != null && ClassSync.Instance.Paired && !ClassSync.Instance.Busy &&
+                ClassSync.Instance.LastSync < DateTime.Now.AddMinutes(-1)) ClassSync.Instance.Sync();
+        }
+
+        void SyncClasses()
+        {
+            ClassSync sync = ClassSync.Instance;
+            if (sync == null) return;
+            sync.Sync();
+            Message = sync.Paired ? "Syncing classes with the PC..." : sync.NotPairedLine;
+        }
+
+        void RebuildClasses(bool force)
+        {
+            ClassSync sync = ClassSync.Instance;
+            bool paired = sync != null && sync.Paired;
+            int rev = sync != null ? sync.Revision : -2;
+            if (!force && rev == classesRevision && paired == classesPaired) return;
+            classesRevision = rev;
+            classesPaired = paired;
+            VrPanel.ClearWidgets(classesPanel);
+            classRows.Clear();
+            const float w = ClassesW, h = ClassesH;
+            classesPanel.AddLabel("title", "Classes", VrPanel.R(-w * 0.5f + 190f, h * 0.5f - 42f, 340f, 50f), 38f, VrStyle.Text, TextAnchor.MiddleLeft, true);
+            VrWidget syncBtn = classesPanel.AddButton("classes sync", "Sync", VrPanel.R(w * 0.5f - 230f, h * 0.5f - 42f, 160f, 52f), SyncClasses, 24f);
+            syncBtn.LabelFunc = () => ClassSync.Instance != null && ClassSync.Instance.Busy ? "Syncing..." : "Sync";
+            syncBtn.Enabled = () => ClassSync.Instance != null && ClassSync.Instance.Paired;
+            classesPanel.AddButton("classes close", "Close", VrPanel.R(w * 0.5f - 80f, h * 0.5f - 42f, 120f, 52f), ToggleClasses, 24f);
+            classesStatus = classesPanel.AddLabel("classes status", "", VrPanel.R(0f, -h * 0.5f + 15f, w - 60f, 28f), 20f, VrStyle.Amber, TextAnchor.MiddleCenter);
+            if (!paired)
+            {
+                classesPanel.AddLabel("not paired", sync != null ? sync.NotPairedLine : ClassSync.NotPairedText, VrPanel.R(0f, 0f, w - 80f, 120f), 30f, VrStyle.Muted, TextAnchor.MiddleCenter, false, true);
+                return;
+            }
+
+            IReadOnlyList<ClassSync.ClassState> list = sync.Classes;
+            if (list.Count == 0)
+            {
+                classesPanel.AddLabel("empty", sync.Busy ? "Asking the PC..." : "No classes on the PC shelf yet. Send one from ClassCap (Classes > Send to headset).",
+                    VrPanel.R(0f, 0f, w - 80f, 120f), 28f, VrStyle.Muted, TextAnchor.MiddleCenter, false, true);
+                return;
+            }
+
+            int pages = (list.Count + ClassRows - 1) / ClassRows;
+            classesPage = Mathf.Clamp(classesPage, 0, pages - 1);
+            const float rowH = 70f, top = 160f;
+            for (int i = 0; i < ClassRows; i++)
+            {
+                int k = classesPage * ClassRows + i;
+                if (k >= list.Count) break;
+                ClassSync.ClassState st = list[k];
+                float y = top - i * (rowH + 8f);
+                classesPanel.AddBox("row back " + k, VrPanel.R(0f, y, w - 40f, rowH), new Color(1f, 1f, 1f, 0.05f));
+                VrWidget title = classesPanel.AddLabel("row title " + k, st.Title ?? st.ClassId, VrPanel.R(-w * 0.5f + 40f + 210f, y + 14f, 420f, 36f), 26f, VrStyle.Text, TextAnchor.MiddleLeft, true);
+                BestFit(title, 16, 26);
+                classesPanel.AddLabel("row sub " + k, st.Subtitle ?? "", VrPanel.R(-w * 0.5f + 40f + 210f, y - 18f, 420f, 28f), 19f, VrStyle.Muted, TextAnchor.MiddleLeft);
+                VrWidget state = classesPanel.AddLabel("row state " + k, st.StateText, VrPanel.R(120f, y, 230f, rowH - 8f), 20f, VrStyle.Muted, TextAnchor.MiddleCenter, false, true);
+                BestFit(state, 14, 20);
+                string id = st.ClassId;
+                VrWidget act = classesPanel.AddButton("row action:" + id, "", VrPanel.R(w * 0.5f - 110f, y, 170f, 56f), () => ToggleWanted(id), 24f);
+                act.LabelFunc = () => ActionLabel(id);
+                classRows.Add((st, state, act));
+            }
+
+            if (pages > 1)
+            {
+                float y = top - ClassRows * (rowH + 8f) + 12f;
+                VrWidget prev = classesPanel.AddButton("classes prev", "Previous", VrPanel.R(-140f, y, 200f, 40f), () => { classesPage--; classesRevision = -1; }, 22f);
+                prev.Enabled = () => classesPage > 0;
+                VrWidget next = classesPanel.AddButton("classes next", "Next", VrPanel.R(140f, y, 200f, 40f), () => { classesPage++; classesRevision = -1; }, 22f);
+                next.Enabled = () => classesPage < pages - 1;
+                classesPanel.AddLabel("classes page", $"{classesPage + 1} / {pages}", VrPanel.R(0f, y, 80f, 40f), 20f, VrStyle.Muted, TextAnchor.MiddleCenter);
+            }
+        }
+
+        static string ActionLabel(string id)
+        {
+            ClassSync.ClassState st = ClassSync.Instance?.Classes.FirstOrDefault(c => c.ClassId == id);
+            if (st == null) return "";
+            return st.Wanted ? (st.Status == ClassSync.Status.Downloading ? "Cancel" : "Remove") : st.Status == ClassSync.Status.Failed ? "Retry" : "Download";
+        }
+
+        void ToggleWanted(string id)
+        {
+            ClassSync sync = ClassSync.Instance;
+            ClassSync.ClassState st = sync?.Classes.FirstOrDefault(c => c.ClassId == id);
+            if (st == null) return;
+            // a failed download stays wanted: the next sync (or the Sync button) tries again; Remove gives it up
+            bool want = !st.Wanted;
+            sync.SetWanted(id, want);
+            Message = want ? $"{st.Title}: downloading" : $"{st.Title}: removed from the headset";
+        }
+
+        void UpdateClassesText()
+        {
+            foreach (var row in classRows)
+            {
+                if (row.stateLabel?.Label != null && row.stateLabel.Label.text != row.state.StateText) row.stateLabel.Label.text = row.state.StateText;
+            }
+
+            ClassSync sync = ClassSync.Instance;
+            if (classesStatus?.Label != null) classesStatus.Label.text = sync == null ? "" : sync.Paired ? sync.StatusLine : "";
         }
 
         // ------------------------------------------------------------------ cards
@@ -157,7 +288,7 @@ namespace HmVr
             FilmLibrary lib = FilmLibrary.Instance;
             if (lib == null) return;
             IReadOnlyList<LibraryEntry> films = lib.Films;
-            string sig = string.Join("|", films.Select(f => $"{f.Id}/{f.Ready}/{f.Title}/{f.Subtitle}/{f.DurationS}/{f.Chapters.Count}/{f.ThumbnailPath}"));
+            string sig = string.Join("|", films.Select(f => $"{f.Id}/{f.Ready}/{f.Title}/{f.Subtitle}/{f.DurationS}/{f.Chapters.Count}/{f.ThumbnailPath}/{f.Downloaded}"));
             if (!force && sig == signature && cards.Count == films.Count) return;
             if (sig != signature) Debug.Log($"VrMenu: {films.Count} library cards ({films.Count(f => f.Ready)} ready) read from {LibraryData.FilePath}");
             signature = sig;
@@ -202,6 +333,12 @@ namespace HmVr
             {
                 p.AddBox("processing pill", VrPanel.R(-86f, 218f, 100f, 34f), new Color(0f, 0f, 0f, 0.8f));
                 p.AddLabel("processing pill label", "Processing", VrPanel.R(-86f, 218f, 100f, 34f), 18f, VrStyle.Amber, TextAnchor.MiddleCenter, true);
+            }
+
+            if (e.Downloaded)
+            {
+                p.AddBox("downloaded pill", VrPanel.R(86f, 218f, 110f, 34f), new Color(0f, 0f, 0f, 0.8f));
+                p.AddLabel("downloaded pill label", "Downloaded", VrPanel.R(86f, 218f, 110f, 34f), 17f, VrStyle.Accent, TextAnchor.MiddleCenter, true);
             }
 
             BestFit(p.AddLabel("title", e.Title ?? "", VrPanel.R(0f, -34f, 288f, 76f), 29f, VrStyle.Text, TextAnchor.UpperLeft, true, true), 20, 29);
@@ -316,6 +453,13 @@ namespace HmVr
                 if (IsOpen) RebuildCards(false);
             }
 
+            if (!IsOpen) ClassesOpen = false;
+            if (ClassesOpen)
+            {
+                RebuildClasses(false);
+                UpdateClassesText();
+            }
+
             if (!autoPlayDone && lib.State == FilmLibrary.Mode.Library && lib.Films.Count > 0 && Time.unscaledTime > 6f)
             {
                 autoPlayDone = true;
@@ -333,7 +477,9 @@ namespace HmVr
             float target = show ? 1f : 0f;
             header.Alpha = Mathf.MoveTowards(header.Alpha, target, dt * 6f);
             footer.Alpha = header.Alpha;
-            foreach (Card c in cards) c.Panel.Alpha = header.Alpha;
+            // the Classes panel takes the cards' place while it is open
+            foreach (Card c in cards) c.Panel.Alpha = ClassesOpen ? 0f : header.Alpha;
+            classesPanel.Alpha = ClassesOpen ? header.Alpha : 0f;
             header.Interactive = false;
             footer.Interactive = true;
             if (show) Layout(input);
@@ -344,7 +490,8 @@ namespace HmVr
             exitBtn.Enabled = () => true;
             VrDisplay disp = VrDisplay.Instance;
             string displayNote = disp != null && disp.Current == VrDisplay.State.Failed ? VrDisplay.StatusLine : "";
-            footerNote.Label.text = !string.IsNullOrEmpty(Message) ? Message : !string.IsNullOrEmpty(lib.Error) ? lib.Error : !string.IsNullOrEmpty(displayNote) ? displayNote : Notice ?? "";
+            footerNote.Label.text = ClassesOpen && ClassSync.Instance != null && !ClassSync.Instance.Paired ? ClassSync.Instance.NotPairedLine
+                : !string.IsNullOrEmpty(Message) ? Message : !string.IsNullOrEmpty(lib.Error) ? lib.Error : !string.IsNullOrEmpty(displayNote) ? displayNote : Notice ?? "";
             if (lib.State == FilmLibrary.Mode.Library && !string.IsNullOrEmpty(lib.Error)) Message = "";
 
             // loading
@@ -377,7 +524,8 @@ namespace HmVr
                 // the app's own splash: at least two seconds (the menu cards and their posters build behind it), then it gives way to the menu
                 splash.Show("", "", 2.4f);
                 splash.SetProgress(Mathf.Clamp01((Time.unscaledTime - 0.3f) / 2.4f), "starting");
-                if (splash.MinimumElapsed && cards.Count > 0 && Time.unscaledTime > 2.6f)
+                // no cards at all (a fresh headset with only a pairing): the menu still comes up, for its Classes panel
+                if (splash.MinimumElapsed && (cards.Count > 0 || Time.unscaledTime > 8f) && Time.unscaledTime > 2.6f)
                 {
                     startSplashDone = true;
                     splash.Hide();
@@ -430,6 +578,9 @@ namespace HmVr
             header.FaceFrom(hp, new Vector3(head.x, hp.y, head.z), 0f);
             Vector3 fp = new Vector3(head.x + fwd.x * (Radius - 0.03f), centreY - CardH * 0.0005f - 0.155f, head.z + fwd.z * (Radius - 0.03f)) + menuShift;
             footer.FaceFrom(fp, new Vector3(head.x, fp.y, head.z), 0f);
+            // the Classes panel: where the middle cards stand, its bottom edge level with theirs
+            Vector3 cp = new Vector3(head.x + fwd.x * Radius, centreY - CardH * 0.0005f + ClassesH * 0.0005f, head.z + fwd.z * Radius) + menuShift;
+            classesPanel.FaceFrom(cp, new Vector3(head.x, cp.y, head.z), 0f);
         }
 
         // ------------------------------------------------------------------ state
@@ -441,6 +592,7 @@ namespace HmVr
                 ["id"] = c.Entry.Id, ["title"] = c.Entry.Title, ["ready"] = c.Entry.Ready, ["playLabel"] = c.Play?.Label?.text,
                 ["position"] = new[] { c.Panel.transform.position.x, c.Panel.transform.position.y, c.Panel.transform.position.z }
             }).ToList(),
+            ["classesOpen"] = ClassesOpen, ["classes"] = ClassSync.Instance?.StateDict(),
             ["message"] = Message, ["loading"] = loading != null && loading.Alpha > 0.5f, ["menuYawDeg"] = Math.Round(menuYawDeg, 1)
         };
     }

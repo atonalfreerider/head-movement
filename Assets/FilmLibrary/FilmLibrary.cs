@@ -88,11 +88,16 @@ public class FilmLibrary : MonoBehaviour
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-    static void Bootstrap()
+    static void Bootstrap() => EnsureInstance();
+
+    /// <summary>creates the library screen once there is something to show: library.json, a downloaded class (hm_classes), or a
+    /// headset paired for class downloads (hm_classes/sync.json: the menu with its Classes panel is how the first class arrives).
+    /// ClassSync calls it again after an install.</summary>
+    public static void EnsureInstance()
     {
         if (Application.isBatchMode || Instance != null) return;
-        if (Object.FindAnyObjectByType<HeadMovement>() == null) return; // not the viewer scene
-        if (!LibraryData.Exists) return;                                 // no library data: the plain developer viewer, as before
+        if (Object.FindAnyObjectByType<HeadMovement>() == null) return;           // not the viewer scene
+        if (!LibraryData.Exists && !ClassSyncCore.SyncFileExists(HmData.Classes)) return; // no library data: the plain developer viewer, as before
         new GameObject("Film Library").AddComponent<FilmLibrary>();
     }
 

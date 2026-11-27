@@ -54,6 +54,10 @@ public class FilmDirector : MonoBehaviour
     Annotation3D annotations;
     HeadMovement hm;
     string directionPath, aspect = "horizontal";
+
+    /// <summary>the capture folder this film must play when it is a downloaded class's film (its own copy, not hm_data's same-named one); null
+    /// when any folder of the capture's name will do</summary>
+    string wantCaptureDir;
     bool running, justBegan, stopped, finished, sourcesPrepared, loadRequested, controlTaken;
     float filmTime;
     int appliedFrames;
@@ -243,8 +247,13 @@ public class FilmDirector : MonoBehaviour
 
     bool Loaded => hm != null && hm.AudioLoaded && hm.Timeline != null && hm.LeadDancer != null && hm.FollowDancer != null && CaptureMatches();
 
-    bool CaptureMatches() =>
-        hm.Manifest != null && string.Equals(Path.GetFileName(hm.Manifest.Folder?.TrimEnd('/', '\\') ?? ""), direction.Capture, StringComparison.OrdinalIgnoreCase);
+    bool CaptureMatches()
+    {
+        if (hm.Manifest == null) return false;
+        string folder = hm.Manifest.Folder?.TrimEnd('/', '\\') ?? "";
+        if (!string.Equals(Path.GetFileName(folder), direction.Capture, StringComparison.OrdinalIgnoreCase)) return false;
+        return wantCaptureDir == null || HmData.SamePath(folder, wantCaptureDir);
+    }
 
     /// <summary>load the direction, its narration timeline and the capture's data (the capture is loaded when it is not
     /// the one shown; INTERFACE.md: never reloaded when it is) and show film frame 0 paused. Null (logged) on error.</summary>
@@ -271,6 +280,8 @@ public class FilmDirector : MonoBehaviour
             if (HeadMovement.AsyncLoad) FilmCameraSource.PrefetchTracks(d);
             if (d.Segments.Count == 0) throw new InvalidOperationException($"{Path.GetFileName(full)} has no segments");
             if (string.IsNullOrEmpty(d.Capture)) throw new InvalidOperationException($"{Path.GetFileName(full)} names no capture");
+            // a downloaded class's film plays the class's own (sha-checked) capture even when hm_data holds one of the same name
+            HmData.PreferredClassDir = HmData.ClassDirOf(full);
             GameObject go = new("Film Director");
             FilmDirector fd = go.AddComponent<FilmDirector>();
             fd.Init(head, d, full, asp);
@@ -316,6 +327,8 @@ public class FilmDirector : MonoBehaviour
         direction = d;
         directionPath = path;
         aspect = asp;
+        string own = HmData.PreferredClassDir != null ? Path.Combine(HmData.PreferredClassDir, d.Capture ?? "") : null;
+        wantCaptureDir = own != null && File.Exists(Path.Combine(own, "capture.json")) ? own : null;
         createdReal = Time.realtimeSinceStartup;
         Warnings.AddRange(d.Warnings);
         clock = new FilmClock(d);
