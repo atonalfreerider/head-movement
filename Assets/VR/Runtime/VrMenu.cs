@@ -13,7 +13,8 @@ namespace HmVr
     /// length in front of the user, a footer for the mode switches, and a loading panel while a lesson loads. Targets are 5-6 cm high with
     /// 3 cm between them; the cards are poked or pointed at and pinched. Seated or standing: the arc follows the user's gaze when they turn
     /// away from it. Opened over a lesson (the wrist button) it adds Resume and Back to library. The footer's Classes button swaps the
-    /// cards for the Classes panel: the classes on the PC shelf (ClassSync) with Download / Remove and a Sync button.
+    /// cards for the Classes panel: the classes on the shelf (ClassSync: the paired phone, or the PC) with Download / Remove and a Sync
+    /// button, the paired phone with Forget phone, and Pair with phone (find the phone, type its code, compare the key check digits).
     /// </summary>
     [DefaultExecutionOrder(160)]
     [AddComponentMenu("")]
@@ -41,13 +42,16 @@ namespace HmVr
         VrWidget footerNote, loadTitle, loadStatus, loadBar, handedBtn, resumeBtn, libraryBtn, exitBtn, viewBtn, hairBtn, classesBtn;
 
         // the Classes panel (ClassSync): one row per class of the PC shelf
-        public const float ClassesW = 900f, ClassesH = 540f;
+        public const float ClassesW = 900f, ClassesH = 600f;
         const int ClassRows = 5;
         VrPanel classesPanel;
         VrWidget classesStatus;
         readonly List<(ClassSync.ClassState state, VrWidget stateLabel, VrWidget action)> classRows = new();
         int classesRevision = -1, classesPage;
         bool classesPaired;
+        // the pairing screens: what was typed on the keypads, the phone whose Forget was tapped once (a second tap forgets it)
+        string pairTyped = "", pairCode = "", forgetArmed;
+        ClassSync.PairStep lastPairStep = ClassSync.PairStep.Idle;
         public bool ClassesOpen { get; private set; }
         string signature;
         float menuYawDeg;
@@ -153,7 +157,7 @@ namespace HmVr
         public void Close()
         {
             IsOpen = false;
-            ClassesOpen = false;
+            CloseClasses();
             if (pausedByOverlay)
             {
                 pausedByOverlay = false;
@@ -161,6 +165,15 @@ namespace HmVr
             }
 
             OverLesson = false;
+        }
+
+        void CloseClasses()
+        {
+            if (!ClassesOpen) return;
+            ClassesOpen = false;
+            classesRevision = -1;
+            forgetArmed = null;
+            if (ClassSync.Instance != null && ClassSync.Instance.Pairing != ClassSync.PairStep.Idle) ClassSync.Instance.PairCancel();
         }
 
         void SetAll(bool on)
@@ -175,9 +188,16 @@ namespace HmVr
 
         public void ToggleClasses()
         {
-            ClassesOpen = !ClassesOpen;
+            if (ClassesOpen)
+            {
+                CloseClasses();
+                return;
+            }
+
+            ClassesOpen = true;
             classesRevision = -1;
-            if (ClassesOpen && ClassSync.Instance != null && ClassSync.Instance.Paired && !ClassSync.Instance.Busy &&
+            forgetArmed = null;
+            if (ClassSync.Instance != null && ClassSync.Instance.Paired && !ClassSync.Instance.Busy &&
                 ClassSync.Instance.LastSync < DateTime.Now.AddMinutes(-1)) ClassSync.Instance.Sync();
         }
 
@@ -186,7 +206,7 @@ namespace HmVr
             ClassSync sync = ClassSync.Instance;
             if (sync == null) return;
             sync.Sync();
-            Message = sync.Paired ? "Syncing classes with the PC..." : sync.NotPairedLine;
+            Message = sync.Paired ? "Syncing classes..." : sync.NotPairedLine;
         }
 
         void RebuildClasses(bool force)
@@ -200,29 +220,41 @@ namespace HmVr
             VrPanel.ClearWidgets(classesPanel);
             classRows.Clear();
             const float w = ClassesW, h = ClassesH;
-            classesPanel.AddLabel("title", "Classes", VrPanel.R(-w * 0.5f + 190f, h * 0.5f - 42f, 340f, 50f), 38f, VrStyle.Text, TextAnchor.MiddleLeft, true);
+            ClassSync.PairStep step = sync != null ? sync.Pairing : ClassSync.PairStep.Idle;
+            if (step != lastPairStep && step == ClassSync.PairStep.Code) pairCode = "";
+            lastPairStep = step;
+            classesPanel.AddLabel("title", step != ClassSync.PairStep.Idle ? "Pair with phone" : "Classes", VrPanel.R(-w * 0.5f + 190f, h * 0.5f - 42f, 340f, 50f), 38f, VrStyle.Text, TextAnchor.MiddleLeft, true);
             VrWidget syncBtn = classesPanel.AddButton("classes sync", "Sync", VrPanel.R(w * 0.5f - 230f, h * 0.5f - 42f, 160f, 52f), SyncClasses, 24f);
             syncBtn.LabelFunc = () => ClassSync.Instance != null && ClassSync.Instance.Busy ? "Syncing..." : "Sync";
             syncBtn.Enabled = () => ClassSync.Instance != null && ClassSync.Instance.Paired;
             classesPanel.AddButton("classes close", "Close", VrPanel.R(w * 0.5f - 80f, h * 0.5f - 42f, 120f, 52f), ToggleClasses, 24f);
             classesStatus = classesPanel.AddLabel("classes status", "", VrPanel.R(0f, -h * 0.5f + 15f, w - 60f, 28f), 20f, VrStyle.Amber, TextAnchor.MiddleCenter);
-            if (!paired)
+            if (sync != null && step != ClassSync.PairStep.Idle)
             {
-                classesPanel.AddLabel("not paired", sync != null ? sync.NotPairedLine : ClassSync.NotPairedText, VrPanel.R(0f, 0f, w - 80f, 120f), 30f, VrStyle.Muted, TextAnchor.MiddleCenter, false, true);
+                BuildPairing(sync, step);
                 return;
             }
 
+            if (!paired)
+            {
+                classesPanel.AddLabel("not paired", sync != null ? sync.NotPairedLine : ClassSync.NotPairedText, VrPanel.R(0f, 40f, w - 80f, 120f), 30f, VrStyle.Muted, TextAnchor.MiddleCenter, false, true);
+                VrWidget pair = classesPanel.AddButton("pair phone", "Pair with phone", VrPanel.R(0f, -90f, 320f, 64f), PairWithPhone, 26f);
+                pair.Enabled = () => ClassSync.Instance != null;
+                return;
+            }
+
+            BuildPhonesRow(sync);
             IReadOnlyList<ClassSync.ClassState> list = sync.Classes;
             if (list.Count == 0)
             {
-                classesPanel.AddLabel("empty", sync.Busy ? "Asking the PC..." : "No classes on the PC shelf yet. Send one from ClassCap (Classes > Send to headset).",
+                classesPanel.AddLabel("empty", sync.Busy ? "Asking the shelf..." : "No classes on the shelf yet. Send one from ClassCap (Classes > Send to headset).",
                     VrPanel.R(0f, 0f, w - 80f, 120f), 28f, VrStyle.Muted, TextAnchor.MiddleCenter, false, true);
                 return;
             }
 
             int pages = (list.Count + ClassRows - 1) / ClassRows;
             classesPage = Mathf.Clamp(classesPage, 0, pages - 1);
-            const float rowH = 70f, top = 160f;
+            const float rowH = 70f, top = 150f;
             for (int i = 0; i < ClassRows; i++)
             {
                 int k = classesPage * ClassRows + i;
@@ -250,6 +282,145 @@ namespace HmVr
                 next.Enabled = () => classesPage < pages - 1;
                 classesPanel.AddLabel("classes page", $"{classesPage + 1} / {pages}", VrPanel.R(0f, y, 80f, 40f), 20f, VrStyle.Muted, TextAnchor.MiddleCenter);
             }
+        }
+
+        // ------------------------------------------------------------------ the paired phones and the pairing screens
+
+        void PairWithPhone()
+        {
+            ClassSync sync = ClassSync.Instance;
+            if (sync == null) return;
+            pairCode = "";
+            forgetArmed = null;
+            sync.PairSearch();
+        }
+
+        /// <summary>under the title: the paired phones (each with Forget phone: tap twice) and Pair with phone</summary>
+        void BuildPhonesRow(ClassSync sync)
+        {
+            const float w = ClassesW, h = ClassesH, y = h * 0.5f - 100f;
+            List<ClassSyncServer> phones = sync.PairedPhones();
+            float x = -w * 0.5f + 30f;
+            if (phones.Count == 0)
+            {
+                classesPanel.AddLabel("phones none", "Shelf: the PC", VrPanel.R(x + 150f, y, 300f, 44f), 22f, VrStyle.Muted, TextAnchor.MiddleLeft);
+            }
+
+            // one phone is the normal case; a second one (paired later) is named and forgotten from here once the first is gone
+            foreach (ClassSyncServer p in phones.Take(1))
+            {
+                string more = phones.Count > 1 ? $" (+{phones.Count - 1})" : "";
+                VrWidget name = classesPanel.AddLabel("phone " + p.PhoneId, "Phone: " + p.Name + more, VrPanel.R(x + 160f, y, 320f, 44f), 22f, VrStyle.Text, TextAnchor.MiddleLeft);
+                BestFit(name, 14, 22);
+                string id = p.PhoneId, label = p.Name;
+                VrWidget forget = classesPanel.AddButton("forget phone:" + id, "Forget phone", VrPanel.R(x + 420f, y, 170f, 44f), () => ForgetPhone(id, label), 18f);
+                forget.LabelFunc = () => forgetArmed == id ? "Tap to confirm" : "Forget phone";
+            }
+
+            classesPanel.AddButton("pair phone", phones.Count > 0 ? "Pair again" : "Pair with phone", VrPanel.R(w * 0.5f - 130f, y, 220f, 44f), PairWithPhone, 20f);
+        }
+
+        void ForgetPhone(string phoneId, string name)
+        {
+            if (forgetArmed != phoneId)
+            {
+                forgetArmed = phoneId;
+                Message = $"Tap Forget phone again to unpair {name}";
+                return;
+            }
+
+            forgetArmed = null;
+            ClassSync.Instance?.ForgetPhone(phoneId);
+            Message = $"{name} forgotten";
+            classesRevision = -1;
+        }
+
+        void BuildPairing(ClassSync sync, ClassSync.PairStep step)
+        {
+            const float w = ClassesW;
+            VrWidget msg = classesPanel.AddLabel("pair message", sync.PairMessage, VrPanel.R(0f, 195f, w - 80f, 70f), 24f, VrStyle.Muted, TextAnchor.MiddleCenter, false, true);
+            BestFit(msg, 16, 24);
+            switch (step)
+            {
+                case ClassSync.PairStep.Choose:
+                {
+                    IReadOnlyList<ClassSync.PairCandidate> list = sync.PairCandidates;
+                    for (int i = 0; i < Mathf.Min(4, list.Count); i++)
+                    {
+                        int k = i;
+                        ClassSync.PairCandidate c = list[i];
+                        classesPanel.AddButton("pair candidate " + i, $"{c.Name}   {c.Address}", VrPanel.R(0f, 110f - i * 76f, 620f, 64f), () => ClassSync.Instance?.PairChoose(k), 24f);
+                    }
+
+                    classesPanel.AddButton("pair search", "Search again", VrPanel.R(-260f, -220f, 230f, 60f), PairWithPhone, 22f);
+                    classesPanel.AddButton("pair manual", "Enter address", VrPanel.R(0f, -220f, 230f, 60f), () => ClassSync.Instance?.PairManualEntry(), 22f);
+                    classesPanel.AddButton("pair cancel", "Cancel", VrPanel.R(260f, -220f, 230f, 60f), () => ClassSync.Instance?.PairCancel(), 22f);
+                    break;
+                }
+                case ClassSync.PairStep.Manual:
+                {
+                    VrWidget field = classesPanel.AddLabel("pair address", "", VrPanel.R(-60f, 115f, 420f, 56f), 32f, VrStyle.Text, TextAnchor.MiddleCenter, true);
+                    classesPanel.AddBox("pair address back", VrPanel.R(-60f, 115f, 430f, 60f), new Color(1f, 1f, 1f, 0.06f));
+                    field.LabelFunc = () => pairTyped + "_";
+                    AddKeypad(true, ch => pairTyped = Edit(pairTyped, ch, 21));
+                    VrWidget go = classesPanel.AddButton("pair connect", "Connect", VrPanel.R(300f, 40f, 200f, 60f), () => ClassSync.Instance?.PairManual(pairTyped), 24f);
+                    go.Enabled = () => pairTyped.Length >= 7;
+                    classesPanel.AddButton("pair back", "Search again", VrPanel.R(300f, -60f, 200f, 60f), PairWithPhone, 22f);
+                    classesPanel.AddButton("pair cancel", "Cancel", VrPanel.R(300f, -160f, 200f, 60f), () => ClassSync.Instance?.PairCancel(), 22f);
+                    break;
+                }
+                case ClassSync.PairStep.Code:
+                {
+                    VrWidget field = classesPanel.AddLabel("pair code", "", VrPanel.R(-60f, 115f, 420f, 56f), 40f, VrStyle.Text, TextAnchor.MiddleCenter, true);
+                    classesPanel.AddBox("pair code back", VrPanel.R(-60f, 115f, 430f, 60f), new Color(1f, 1f, 1f, 0.06f));
+                    field.LabelFunc = () => string.Join(" ", Enumerable.Range(0, 6).Select(i => i < pairCode.Length ? pairCode[i].ToString() : "_"));
+                    AddKeypad(false, ch => pairCode = Edit(pairCode, ch, 6));
+                    VrWidget go = classesPanel.AddButton("pair send", "Pair", VrPanel.R(300f, 40f, 200f, 60f), () => ClassSync.Instance?.PairSubmitCode(pairCode), 24f);
+                    go.Enabled = () => pairCode.Length == 6;
+                    classesPanel.AddButton("pair cancel", "Cancel", VrPanel.R(300f, -160f, 200f, 60f), () => ClassSync.Instance?.PairCancel(), 22f);
+                    break;
+                }
+                case ClassSync.PairStep.Confirm:
+                {
+                    string kc = sync.PairKeyCheck ?? "";
+                    string shown = kc.Length == 6 ? kc.Substring(0, 3) + " " + kc.Substring(3) : kc;
+                    classesPanel.AddLabel("pair keycheck", shown, VrPanel.R(0f, 60f, 500f, 120f), 90f, VrStyle.Text, TextAnchor.MiddleCenter, true);
+                    classesPanel.AddLabel("pair keycheck hint", "Confirm only if the phone shows exactly these digits", VrPanel.R(0f, -40f, w - 120f, 40f), 22f, VrStyle.Muted, TextAnchor.MiddleCenter);
+                    classesPanel.AddButton("pair confirm", "Confirm", VrPanel.R(-150f, -150f, 240f, 70f), () => ClassSync.Instance?.PairConfirm(), 26f);
+                    classesPanel.AddButton("pair cancel", "Cancel", VrPanel.R(150f, -150f, 240f, 70f), () => ClassSync.Instance?.PairCancel(), 26f);
+                    break;
+                }
+                case ClassSync.PairStep.Error:
+                    classesPanel.AddButton("pair search", "Try again", VrPanel.R(-260f, -150f, 230f, 60f), PairWithPhone, 22f);
+                    classesPanel.AddButton("pair manual", "Enter address", VrPanel.R(0f, -150f, 230f, 60f), () => ClassSync.Instance?.PairManualEntry(), 22f);
+                    classesPanel.AddButton("pair cancel", "Cancel", VrPanel.R(260f, -150f, 230f, 60f), () => ClassSync.Instance?.PairCancel(), 22f);
+                    break;
+                default: // Searching, Connecting, Sending, Saving: a message and Cancel
+                    classesPanel.AddButton("pair cancel", "Cancel", VrPanel.R(0f, -150f, 240f, 60f), () => ClassSync.Instance?.PairCancel(), 24f);
+                    break;
+            }
+        }
+
+        /// <summary>a 3 x 4 keypad left of centre: 1-9, then "." (or Clear) 0 and back</summary>
+        void AddKeypad(bool dot, Action<char> key)
+        {
+            string[] keys = { "1", "2", "3", "4", "5", "6", "7", "8", "9", dot ? "." : "C", "0", "<" };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                int row = i / 3, col = i % 3;
+                char ch = keys[i] == "C" ? '\0' : keys[i][0];
+                string label = keys[i] == "<" ? "Back" : keys[i] == "C" ? "Clear" : keys[i];
+                classesPanel.AddButton("key " + keys[i], label, VrPanel.R(-185f + col * 125f, 35f - row * 70f, 110f, 60f), () => key(ch), 28f);
+            }
+        }
+
+        /// <summary>a keypad press on a field: '&lt;' deletes, '\0' clears, anything else appends up to <paramref name="max"/></summary>
+        static string Edit(string text, char ch, int max)
+        {
+            text ??= "";
+            if (ch == '<') return text.Length > 0 ? text.Substring(0, text.Length - 1) : text;
+            if (ch == '\0') return "";
+            return text.Length < max ? text + ch : text;
         }
 
         static string ActionLabel(string id)
@@ -453,7 +624,7 @@ namespace HmVr
                 if (IsOpen) RebuildCards(false);
             }
 
-            if (!IsOpen) ClassesOpen = false;
+            if (!IsOpen) CloseClasses();
             if (ClassesOpen)
             {
                 RebuildClasses(false);
