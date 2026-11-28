@@ -23,6 +23,79 @@ public class LibraryEntry
 {
     public string Id, Title, Subtitle, Capture, Thumbnail, Direction, ChaptersFile, Note;
 
+    /// <summary>Library organization metadata (optional in library.json):
+    /// Category: "course" | "jack_and_jill" | "performance".
+    /// Course / CourseRole / CourseOrder: groups teaching lessons (e.g. Recap -> Demo -> Principles).
+    /// Level: Jack &amp; Jill competitive rank ("Novice" | "Intermediate" | "Advanced" | "All-Star").</summary>
+    public string Category, Course, CourseRole, Level;
+    public int CourseOrder;
+
+    public string CanonicalCategory => NormalizeCategory(Category);
+    public string CanonicalLevel => NormalizeLevel(Level);
+    public int LevelRank => RankOfLevel(CanonicalLevel);
+    public int CategoryOrder => CanonicalCategory switch
+    {
+        "course" => 1,
+        "jack_and_jill" => 2,
+        "performance" => 3,
+        _ => 4
+    };
+
+    public string BadgeText
+    {
+        get
+        {
+            string cat = CanonicalCategory;
+            if (cat == "course")
+            {
+                return !string.IsNullOrEmpty(CourseRole) ? $"Course · {CourseRole}" : "Teaching Course";
+            }
+            if (cat == "jack_and_jill")
+            {
+                string lv = CanonicalLevel;
+                return !string.IsNullOrEmpty(lv) ? $"Jack & Jill · {lv}" : "Jack & Jill";
+            }
+            if (cat == "performance") return "Performance";
+            return "";
+        }
+    }
+
+    public static string NormalizeCategory(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string s = raw.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
+        return s switch
+        {
+            "course" or "courses" or "teaching" or "teaching_course" or "lesson" or "class" => "course",
+            "jack_and_jill" or "jack&jill" or "jnj" or "j&j" or "competition" => "jack_and_jill",
+            "performance" or "performances" or "demo" or "show" => "performance",
+            _ => s
+        };
+    }
+
+    public static string NormalizeLevel(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string s = raw.Trim().ToLowerInvariant().Replace('_', ' ').Replace('-', ' ');
+        return s switch
+        {
+            "novice" or "beginner" => "Novice",
+            "intermediate" or "intermediary" or "inter" => "Intermediate",
+            "advanced" or "adv" => "Advanced",
+            "all star" or "allstar" or "pro" or "professional" or "champion" => "All-Star",
+            _ => raw.Trim()
+        };
+    }
+
+    public static int RankOfLevel(string canonicalLevel) => canonicalLevel switch
+    {
+        "Novice" => 1,
+        "Intermediate" => 2,
+        "Advanced" => 3,
+        "All-Star" => 4,
+        _ => 99
+    };
+
     /// <summary>the folder this entry's relative paths start from: its class folder (hm_classes/&lt;class_id&gt;) for a downloaded class
     /// (library_entry.json), null for an entry of hm_data's library.json (relative to the library folder, then the project, then the workspace)</summary>
     public string BaseDir;
@@ -218,8 +291,14 @@ public class LibraryData
         {
             Id = o.Value<string>("id"), Title = o.Value<string>("title"), Subtitle = o.Value<string>("subtitle"),
             Capture = o.Value<string>("capture"), Thumbnail = o.Value<string>("thumbnail"), Direction = o.Value<string>("direction"),
-            ChaptersFile = o.Value<string>("chaptersFile"), Note = o.Value<string>("note"), BaseDir = baseDir
+            ChaptersFile = o.Value<string>("chaptersFile"), Note = o.Value<string>("note"), BaseDir = baseDir,
+            Category = o.Value<string>("category"),
+            Course = o.Value<string>("course"),
+            CourseRole = o.Value<string>("courseRole") ?? o.Value<string>("course_role"),
+            Level = o.Value<string>("level")
         };
+        if (o["courseOrder"] is JToken co1 && (co1.Type == JTokenType.Integer || co1.Type == JTokenType.Float)) e.CourseOrder = co1.Value<int>();
+        else if (o["course_order"] is JToken co2 && (co2.Type == JTokenType.Integer || co2.Type == JTokenType.Float)) e.CourseOrder = co2.Value<int>();
         if (string.IsNullOrEmpty(e.Id)) e.Id = e.Capture ?? $"film{index + 1}";
         if (string.IsNullOrEmpty(e.Title)) e.Title = e.Id;
         if (o["durationS"] is JToken dur && (dur.Type == JTokenType.Float || dur.Type == JTokenType.Integer)) e.DurationS = dur.Value<float>();
@@ -308,5 +387,49 @@ public class LibraryData
         if (pickerCache == null || pickerCache.Stamp != stamp) pickerCache = Load();
         return pickerCache.Films.Where(f => !string.IsNullOrEmpty(f.Capture) && Directory.Exists(HmData.CaptureDir(f.Capture)))
             .Select(f => f.Capture).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    /// <summary>Filter and sort library films by category ("all" | "course" | "jack_and_jill" | "performance")
+    /// and optional Jack &amp; Jill competitive level ("All" | "Novice" | "Intermediate" | "Advanced" | "All-Star").</summary>
+    public static List<LibraryEntry> FilterAndSort(IReadOnlyList<LibraryEntry> films, string category, string level = null)
+    {
+        List<LibraryEntry> list = new();
+        if (films == null) return list;
+        string cat = string.IsNullOrWhiteSpace(category) ? "all" : LibraryEntry.NormalizeCategory(category);
+        if (cat == "all") cat = "all";
+        string lv = string.IsNullOrWhiteSpace(level) || string.Equals(level, "all", StringComparison.OrdinalIgnoreCase)
+            ? ""
+            : LibraryEntry.NormalizeLevel(level);
+
+        for (int i = 0; i < films.Count; i++)
+        {
+            LibraryEntry f = films[i];
+            if (f == null) continue;
+            if (cat != "all" && !string.Equals(f.CanonicalCategory, cat, StringComparison.OrdinalIgnoreCase)) continue;
+            if (cat == "jack_and_jill" && !string.IsNullOrEmpty(lv) &&
+                !string.Equals(f.CanonicalLevel, lv, StringComparison.OrdinalIgnoreCase)) continue;
+            list.Add(f);
+        }
+
+        list.Sort((a, b) =>
+        {
+            int c = a.CategoryOrder.CompareTo(b.CategoryOrder);
+            if (c != 0) return c;
+            if (a.CanonicalCategory == "course")
+            {
+                int cg = string.Compare(a.Course ?? "", b.Course ?? "", StringComparison.OrdinalIgnoreCase);
+                if (cg != 0) return cg;
+                int co = a.CourseOrder.CompareTo(b.CourseOrder);
+                if (co != 0) return co;
+            }
+            else if (a.CanonicalCategory == "jack_and_jill")
+            {
+                int lr = a.LevelRank.CompareTo(b.LevelRank);
+                if (lr != 0) return lr;
+            }
+            return string.Compare(a.Title ?? "", b.Title ?? "", StringComparison.OrdinalIgnoreCase);
+        });
+
+        return list;
     }
 }

@@ -41,6 +41,32 @@ namespace HmVr
         VrPanel header, footer, loading;
         VrWidget footerNote, loadTitle, loadStatus, loadBar, handedBtn, resumeBtn, libraryBtn, exitBtn, viewBtn, hairBtn, classesBtn;
 
+        // Category & J&J level filter tabs + pagination (max 5 cards per comfortable front arc)
+        const int MaxCardsPerPage = 5;
+        const float HeaderW = 1040f, HeaderH = 185f, HeaderHWithLevels = 248f;
+        static readonly (string id, string label)[] CategoryTabs =
+        {
+            ("all", "All"),
+            ("course", "Courses"),
+            ("jack_and_jill", "Jack & Jill"),
+            ("performance", "Performances")
+        };
+        static readonly (string id, string label)[] LevelTabs =
+        {
+            ("all", "All Levels"),
+            ("Novice", "Novice"),
+            ("Intermediate", "Intermediate"),
+            ("Advanced", "Advanced"),
+            ("All-Star", "All-Star")
+        };
+        string selectedCategory = "all";
+        string selectedLevel = "all";
+        int cardPage;
+        int totalCardPages = 1;
+        readonly List<(string id, VrWidget btn)> categoryBtns = new();
+        readonly List<(string id, VrWidget btn)> levelBtns = new();
+        VrWidget prevPageBtn, nextPageBtn, pageStatusLabel;
+
         // the Classes panel (ClassSync): one row per class of the PC shelf
         public const float ClassesW = 900f, ClassesH = 600f;
         const int ClassRows = 5;
@@ -72,11 +98,9 @@ namespace HmVr
         void Awake()
         {
             Instance = this;
-            header = VrPanel.Create("VR menu header", new Vector2(760f, 120f), transform);
-            header.Background.color = new Color(0.04f, 0.047f, 0.07f, 0.9f);
-            header.AddLabel("title", "Head Movement", new Rect(-340f, 6f, 680f, 60f), 44f, VrStyle.Text, TextAnchor.MiddleCenter, true);
-            header.AddLabel("kicker", "Choose a lesson", new Rect(-340f, -40f, 680f, 38f), 28f, VrStyle.Muted, TextAnchor.MiddleCenter);
-            header.Interactive = false;
+            header = VrPanel.Create("VR menu header", new Vector2(HeaderW, HeaderH), transform);
+            header.Background.color = new Color(0.04f, 0.047f, 0.07f, 0.92f);
+            BuildHeader();
 
             footer = VrPanel.Create("VR menu footer", new Vector2(FooterW, FooterH), transform);
             footer.Background.color = new Color(0.04f, 0.047f, 0.07f, 0.9f);
@@ -128,6 +152,97 @@ namespace HmVr
             syncBtn.LabelFunc = () => ClassSync.Instance != null && ClassSync.Instance.Busy ? "Syncing..." : "Sync classes";
             syncBtn.Enabled = () => ClassSync.Instance != null && ClassSync.Instance.Paired;
             footerNote = footer.AddLabel("note", "", VrPanel.R(0f, -80f, w - 40f, 30f), 20f, VrStyle.Amber, TextAnchor.MiddleCenter);
+        }
+
+        void BuildHeader()
+        {
+            VrPanel.ClearWidgets(header);
+            categoryBtns.Clear();
+            levelBtns.Clear();
+
+            bool showLevels = selectedCategory == "jack_and_jill";
+            float h = showLevels ? HeaderHWithLevels : HeaderH;
+            header.SizeMm = new Vector2(HeaderW, h);
+            header.Content.sizeDelta = header.SizeMm;
+
+            float topY = h * 0.5f;
+            header.AddLabel("title", "Head Movement", VrPanel.R(0f, topY - 34f, 520f, 48f), 40f, VrStyle.Text, TextAnchor.MiddleCenter, true);
+            pageStatusLabel = header.AddLabel("page status", "", VrPanel.R(0f, topY - 72f, 520f, 28f), 21f, VrStyle.Muted, TextAnchor.MiddleCenter);
+
+            // Prev / Next arc page buttons flanking title when > 5 cards match
+            prevPageBtn = header.AddButton("cards prev", "< Prev", VrPanel.R(-HeaderW * 0.5f + 95f, topY - 46f, 140f, 50f), () =>
+            {
+                if (cardPage > 0) { cardPage--; RebuildCards(true); }
+            }, 22f);
+            nextPageBtn = header.AddButton("cards next", "Next >", VrPanel.R(HeaderW * 0.5f - 95f, topY - 46f, 140f, 50f), () =>
+            {
+                if (cardPage < totalCardPages - 1) { cardPage++; RebuildCards(true); }
+            }, 22f);
+            prevPageBtn.Enabled = () => !ClassesOpen && totalCardPages > 1 && cardPage > 0;
+            nextPageBtn.Enabled = () => !ClassesOpen && totalCardPages > 1 && cardPage < totalCardPages - 1;
+
+            // Row 1: Main category tabs (All | Courses | Jack & Jill | Performances)
+            float catY = topY - 122f;
+            const float catW = 228f, catGap = 16f;
+            float catX0 = -1.5f * (catW + catGap);
+            for (int i = 0; i < CategoryTabs.Length; i++)
+            {
+                string id = CategoryTabs[i].id;
+                string label = CategoryTabs[i].label;
+                VrWidget btn = header.AddButton("cat:" + id, label, VrPanel.R(catX0 + i * (catW + catGap), catY, catW, 54f), () => SelectCategory(id), 24f);
+                btn.Toggled = id == selectedCategory;
+                categoryBtns.Add((id, btn));
+            }
+
+            // Row 2 (only under Jack & Jill): competitive rank tabs (All Levels | Novice | Intermediate | Advanced | All-Star)
+            if (showLevels)
+            {
+                float lvY = catY - 66f;
+                const float lvW = 186f, lvGap = 12f;
+                float lvX0 = -2f * (lvW + lvGap);
+                for (int i = 0; i < LevelTabs.Length; i++)
+                {
+                    string id = LevelTabs[i].id;
+                    string label = LevelTabs[i].label;
+                    VrWidget btn = header.AddButton("level:" + id, label, VrPanel.R(lvX0 + i * (lvW + lvGap), lvY, lvW, 48f), () => SelectLevel(id), 21f);
+                    btn.Toggled = string.Equals(id, selectedLevel, StringComparison.OrdinalIgnoreCase);
+                    levelBtns.Add((id, btn));
+                }
+            }
+
+            UpdateHeaderStatus();
+        }
+
+        void SelectCategory(string category)
+        {
+            if (selectedCategory == category) return;
+            selectedCategory = category;
+            if (selectedCategory != "jack_and_jill") selectedLevel = "all";
+            cardPage = 0;
+            BuildHeader();
+            RebuildCards(true);
+        }
+
+        void SelectLevel(string level)
+        {
+            if (string.Equals(selectedLevel, level, StringComparison.OrdinalIgnoreCase)) return;
+            selectedLevel = level;
+            cardPage = 0;
+            BuildHeader();
+            RebuildCards(true);
+        }
+
+        void UpdateHeaderStatus()
+        {
+            if (pageStatusLabel?.Label == null) return;
+            string catLabel = selectedCategory switch
+            {
+                "course" => "Teaching Courses (Recap → Demo → Principles)",
+                "jack_and_jill" => selectedLevel == "all" ? "Jack & Jill — All Levels" : $"Jack & Jill — {selectedLevel}",
+                "performance" => "Performances",
+                _ => "Choose a dance"
+            };
+            pageStatusLabel.Label.text = totalCardPages > 1 ? $"{catLabel}   ·   Page {cardPage + 1}/{totalCardPages}" : catLabel;
         }
 
         static string ViewLabel()
@@ -458,10 +573,15 @@ namespace HmVr
         {
             FilmLibrary lib = FilmLibrary.Instance;
             if (lib == null) return;
-            IReadOnlyList<LibraryEntry> films = lib.Films;
-            string sig = string.Join("|", films.Select(f => $"{f.Id}/{f.Ready}/{f.Title}/{f.Subtitle}/{f.DurationS}/{f.Chapters.Count}/{f.ThumbnailPath}/{f.Downloaded}"));
-            if (!force && sig == signature && cards.Count == films.Count) return;
-            if (sig != signature) Debug.Log($"VrMenu: {films.Count} library cards ({films.Count(f => f.Ready)} ready) read from {LibraryData.FilePath}");
+            List<LibraryEntry> filtered = LibraryData.FilterAndSort(lib.Films, selectedCategory, selectedLevel);
+            totalCardPages = Mathf.Max(1, (filtered.Count + MaxCardsPerPage - 1) / MaxCardsPerPage);
+            cardPage = Mathf.Clamp(cardPage, 0, totalCardPages - 1);
+            List<LibraryEntry> pageEntries = filtered.Skip(cardPage * MaxCardsPerPage).Take(MaxCardsPerPage).ToList();
+
+            string sig = $"{selectedCategory}|{selectedLevel}|{cardPage}/{totalCardPages}||" +
+                string.Join("|", pageEntries.Select(f => $"{f.Id}/{f.Ready}/{f.Title}/{f.Subtitle}/{f.BadgeText}/{f.DurationS}/{f.Chapters.Count}/{f.ThumbnailPath}/{f.Downloaded}"));
+            if (!force && sig == signature && cards.Count == pageEntries.Count) return;
+            if (sig != signature) Debug.Log($"VrMenu: {pageEntries.Count}/{filtered.Count} library cards ({filtered.Count(f => f.Ready)} ready, cat={selectedCategory}, lv={selectedLevel}) from {LibraryData.FilePath}");
             signature = sig;
             foreach (Card c in cards)
             {
@@ -469,7 +589,7 @@ namespace HmVr
             }
 
             cards.Clear();
-            foreach (LibraryEntry e in films)
+            foreach (LibraryEntry e in pageEntries)
             {
                 Card c = new() { Entry = e };
                 c.Panel = VrPanel.Create("VR card " + e.Id, new Vector2(CardW, CardH), transform);
@@ -477,6 +597,8 @@ namespace HmVr
                 BuildCard(c);
                 cards.Add(c);
             }
+
+            UpdateHeaderStatus();
         }
 
         void BuildCard(Card c)
@@ -500,10 +622,24 @@ namespace HmVr
                 p.AddLabel("poster label", e.Ready ? e.Title : "Processing", new Rect(pic.x + 10f, pic.y + 60f, pic.width - 20f, 110f), 28f, new Color(1f, 1f, 1f, 0.8f), TextAnchor.MiddleCenter, true, true);
             }
 
+            if (!string.IsNullOrEmpty(e.BadgeText))
+            {
+                Color badgeTextCol = e.CanonicalCategory switch
+                {
+                    "course" => new Color(0.45f, 0.90f, 1.00f),
+                    "jack_and_jill" => VrStyle.Accent,
+                    "performance" => new Color(0.98f, 0.62f, 0.90f),
+                    _ => VrStyle.Text
+                };
+                p.AddBox("category pill", VrPanel.R(-24f, 218f, 224f, 32f), new Color(0.03f, 0.04f, 0.07f, 0.88f));
+                VrWidget badge = p.AddLabel("category pill label", e.BadgeText, VrPanel.R(-24f, 218f, 216f, 32f), 17f, badgeTextCol, TextAnchor.MiddleCenter, true);
+                BestFit(badge, 12, 17);
+            }
+
             if (!e.Ready)
             {
-                p.AddBox("processing pill", VrPanel.R(-86f, 218f, 100f, 34f), new Color(0f, 0f, 0f, 0.8f));
-                p.AddLabel("processing pill label", "Processing", VrPanel.R(-86f, 218f, 100f, 34f), 18f, VrStyle.Amber, TextAnchor.MiddleCenter, true);
+                p.AddBox("processing pill", VrPanel.R(-86f, 180f, 100f, 32f), new Color(0f, 0f, 0f, 0.85f));
+                p.AddLabel("processing pill label", "Processing", VrPanel.R(-86f, 180f, 100f, 32f), 17f, VrStyle.Amber, TextAnchor.MiddleCenter, true);
             }
 
             if (e.Downloaded)
@@ -651,7 +787,7 @@ namespace HmVr
             // the Classes panel takes the cards' place while it is open
             foreach (Card c in cards) c.Panel.Alpha = ClassesOpen ? 0f : header.Alpha;
             classesPanel.Alpha = ClassesOpen ? header.Alpha : 0f;
-            header.Interactive = false;
+            header.Interactive = !ClassesOpen;
             footer.Interactive = true;
             if (show) Layout(input);
 
@@ -745,7 +881,7 @@ namespace HmVr
             }
 
             Vector3 fwd = ViewpointMath.Dir(menuYawDeg);
-            Vector3 hp = new Vector3(head.x + fwd.x * Radius, centreY + CardH * 0.0005f + 0.09f, head.z + fwd.z * Radius) + menuShift;
+            Vector3 hp = new Vector3(head.x + fwd.x * Radius, centreY + CardH * 0.0005f + header.SizeMm.y * 0.0005f + 0.035f, head.z + fwd.z * Radius) + menuShift;
             header.FaceFrom(hp, new Vector3(head.x, hp.y, head.z), 0f);
             Vector3 fp = new Vector3(head.x + fwd.x * (Radius - 0.03f), centreY - CardH * 0.0005f - 0.155f, head.z + fwd.z * (Radius - 0.03f)) + menuShift;
             footer.FaceFrom(fp, new Vector3(head.x, fp.y, head.z), 0f);

@@ -36,9 +36,12 @@ namespace HmVr
         MeshRenderer fadeRenderer;
         Coroutine blink;
         readonly System.Collections.Generic.List<XRInputSubsystem> inputSubsystems = new();
-        bool originModeSet;
+        readonly System.Collections.Generic.HashSet<XRInputSubsystem> hookedSubsystems = new();
         bool floorTracked;
+        bool hasTrackedHead;
+        float lowHeadSince = -1f;
         float nextOriginTry;
+        string lastOriginLog;
         // the head in tracking space, the last good reading
         Vector3 lastLocalPos = new(0f, 1.6f, 0f);
         Quaternion lastLocalRot = Quaternion.identity;
@@ -107,6 +110,11 @@ namespace HmVr
         void OnDestroy()
         {
             Application.onBeforeRender -= ReadHead;
+            foreach (XRInputSubsystem s in hookedSubsystems)
+            {
+                if (s != null) s.trackingOriginUpdated -= OnTrackingOriginUpdated;
+            }
+            hookedSubsystems.Clear();
             if (Instance == this) Instance = null;
             if (fadeMat != null) Destroy(fadeMat);
         }
@@ -121,27 +129,96 @@ namespace HmVr
             Application.onBeforeRender -= ReadHead;
         }
 
+        void OnApplicationFocus(bool hasFocus)
+        {
+            if (hasFocus && Xr) nextOriginTry = 0f;
+        }
+
+        void OnApplicationPause(bool paused)
+        {
+            if (!paused && Xr) nextOriginTry = 0f;
+        }
+
+        void OnTrackingOriginUpdated(XRInputSubsystem subsystem)
+        {
+            if (Xr) nextOriginTry = 0f;
+        }
+
         void Update()
         {
-            if (Xr && !originModeSet && Time.unscaledTime >= nextOriginTry) TrySetFloorOrigin();
+            if (Xr && Time.unscaledTime >= nextOriginTry) TrySetFloorOrigin();
             ReadHead();
+            if (Xr) EnforceFloorSanity();
         }
 
         void TrySetFloorOrigin()
         {
-            nextOriginTry = Time.unscaledTime + 1f;
             inputSubsystems.Clear();
             SubsystemManager.GetSubsystems(inputSubsystems);
             bool floor = false;
+            TrackingOriginModeFlags mode = TrackingOriginModeFlags.Unknown;
+            TrackingOriginModeFlags supported = TrackingOriginModeFlags.Unknown;
+
             foreach (XRInputSubsystem s in inputSubsystems)
             {
-                if (s.TrySetTrackingOriginMode(TrackingOriginModeFlags.Floor)) originModeSet = true;
-                floor |= (s.GetTrackingOriginMode() & TrackingOriginModeFlags.Floor) != 0;
+                if (s == null) continue;
+                if (hookedSubsystems.Add(s)) s.trackingOriginUpdated += OnTrackingOriginUpdated;
+                supported |= s.GetSupportedTrackingOriginModes();
+                TrackingOriginModeFlags cur = s.GetTrackingOriginMode();
+                if ((cur & TrackingOriginModeFlags.Floor) == 0 && (supported & TrackingOriginModeFlags.Floor) != 0)
+                {
+                    s.TrySetTrackingOriginMode(TrackingOriginModeFlags.Floor);
+                    cur = s.GetTrackingOriginMode();
+                }
+
+                mode |= cur;
+                floor |= (cur & TrackingOriginModeFlags.Floor) != 0;
             }
 
-            // no floor from the runtime: the origin is the eyes' start pose, so the user stands 1.6 m above the rig's floor
-            if (originModeSet || inputSubsystems.Count > 0) TrackingSpace.localPosition = floor ? Vector3.zero : new Vector3(0f, ViewpointMath.EyeHeight, 0f);
             floorTracked = floor;
+            // Re-check quickly until genuine floor origin is active, then poll slowly to catch OS/ARSession origin resets
+            nextOriginTry = Time.unscaledTime + (floor && hasTrackedHead && lastLocalPos.y >= 0.45f ? 2.0f : 0.5f);
+            EnforceFloorSanity(mode, supported);
+        }
+
+        /// <summary>
+        /// Ensures the dance floor (world y = 0) NEVER sits at eye level.
+        /// In genuine Floor space (STAGE / LOCAL_FLOOR), a seated or standing user's head is >= 0.45 m above y = 0,
+        /// so TrackingSpace stays at y = 0. If the runtime reports Device/LOCAL space OR delivers eye-level poses
+        /// (|headLocalY| &lt; 0.35 m continuously despite Floor being requested — e.g. Quest 3 stationary/no-boundary
+        /// or Unity 6 OpenXR ARSession reset), lift TrackingSpace by EyeHeight so the dance floor sits cleanly on
+        /// the physical floor beneath the user's feet.
+        /// </summary>
+        void EnforceFloorSanity(TrackingOriginModeFlags mode = TrackingOriginModeFlags.Unknown, TrackingOriginModeFlags supported = TrackingOriginModeFlags.Unknown)
+        {
+            if (TrackingSpace == null) return;
+            bool headLooksEyeLevel = false;
+            if (hasTrackedHead)
+            {
+                if (lastLocalPos.y < 0.35f)
+                {
+                    if (lowHeadSince < 0f) lowHeadSince = Time.unscaledTime;
+                    headLooksEyeLevel = Time.unscaledTime - lowHeadSince >= 0.25f;
+                }
+                else
+                {
+                    lowHeadSince = -1f;
+                }
+            }
+
+            bool useFloorSpace = floorTracked && !headLooksEyeLevel;
+            float targetY = useFloorSpace ? 0f : ViewpointMath.EyeHeight;
+            if (!Mathf.Approximately(TrackingSpace.localPosition.y, targetY))
+            {
+                TrackingSpace.localPosition = new Vector3(0f, targetY, 0f);
+            }
+
+            string logKey = $"{floorTracked}/{headLooksEyeLevel}/{targetY:0.00}/{mode}/{supported}";
+            if (logKey != lastOriginLog && (hasTrackedHead || inputSubsystems.Count > 0))
+            {
+                lastOriginLog = logKey;
+                Debug.Log($"[VrRig] origin={mode} supported={supported} floorTracked={floorTracked} headLocalY={lastLocalPos.y:0.000} eyeLevelFallback={headLooksEyeLevel} trackingSpaceY={targetY:0.00}");
+            }
         }
 
         void ReadHead()
@@ -169,6 +246,7 @@ namespace HmVr
             {
                 lastLocalPos = p;
                 lastLocalRot = r;
+                hasTrackedHead = true;
                 HeadStatus = "tracked";
             }
             else

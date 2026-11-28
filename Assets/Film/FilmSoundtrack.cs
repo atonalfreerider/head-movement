@@ -135,6 +135,8 @@ public class FilmSoundtrack : MonoBehaviour
         s.source = go.AddComponent<AudioSource>();
         s.source.playOnAwake = false;
         s.source.loop = false;
+        s.source.mute = false;
+        s.source.volume = 1f;
         s.source.spatialBlend = 0f;
         s.source.priority = 0;
         s.source.bypassEffects = true;
@@ -167,6 +169,22 @@ public class FilmSoundtrack : MonoBehaviour
 
     IEnumerator Load()
     {
+        // Prefer direct C# PCM WAV decode for local files: sample-exact and immune to Android 14 / Unity 6
+        // UnityWebRequestMultimedia file:// codec quirks. Fall back to UnityWebRequest for compressed WAVs.
+        if (System.IO.File.Exists(WavPath))
+        {
+            if (WavLoader.TryLoad(WavPath, out AudioClip directClip, out string directErr))
+            {
+                loading = false;
+                clip = directClip;
+                source.clip = clip;
+                Debug.Log($"[FilmSoundtrack] loaded {System.IO.Path.GetFileName(WavPath)} ({clip.length:0.00} s, {clip.frequency} Hz x{clip.channels}, direct PCM)");
+                if (startPending) StartNow();
+                yield break;
+            }
+            Debug.LogWarning($"[FilmSoundtrack] direct WAV decode skipped for {System.IO.Path.GetFileName(WavPath)} ({directErr}); falling back to UnityWebRequest");
+        }
+
         string uri = new Uri(WavPath).AbsoluteUri;
         using UnityWebRequest req = UnityWebRequestMultimedia.GetAudioClip(uri, AudioType.WAV);
         if (req.downloadHandler is DownloadHandlerAudioClip dh)
@@ -204,6 +222,7 @@ public class FilmSoundtrack : MonoBehaviour
         c.name = System.IO.Path.GetFileNameWithoutExtension(WavPath);
         clip = c;
         source.clip = clip;
+        Debug.Log($"[FilmSoundtrack] loaded {System.IO.Path.GetFileName(WavPath)} ({clip.length:0.00} s, {clip.frequency} Hz x{clip.channels}, UnityWebRequest)");
         if (startPending) StartNow();
     }
 
@@ -261,8 +280,13 @@ public class FilmSoundtrack : MonoBehaviour
         StartedAt = t;
         StartFrame = Time.frameCount;
         if (t >= clip.length) return;
+        AudioListener.pause = false;
+        if (AudioListener.volume <= 0f) AudioListener.volume = 1f;
+        source.mute = false;
+        ApplyOutput();
         source.timeSamples = Mathf.Clamp(Mathf.RoundToInt(Mathf.Max(0f, t) * clip.frequency), 0, clip.samples - 1);
         source.Play();
+        Debug.Log($"[FilmSoundtrack] started {System.IO.Path.GetFileName(WavPath)} at t={t:0.00}s vol={source.volume:0.00} pitch={source.pitch:0.00} playing={source.isPlaying} listenerVol={AudioListener.volume:0.00}");
     }
 
     /// <summary>the slow-motion fade (the unscaled clock: a paused or slowed game must not stretch it) and the player's output</summary>

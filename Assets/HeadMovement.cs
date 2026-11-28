@@ -891,6 +891,18 @@ public class HeadMovement : MonoBehaviour
             yield break;
         }
 
+        // Prefer direct C# PCM WAV decode for local files (immune to Android 14 / Unity 6 UnityWebRequest file:// quirks)
+        if (!filePath.Contains("://"))
+        {
+            if (WavLoader.TryLoad(filePath, out AudioClip directClip, out string directErr))
+            {
+                Debug.Log($"[HeadMovement] loaded {Path.GetFileName(filePath)} ({directClip.length:0.00} s, {directClip.frequency} Hz x{directClip.channels}, direct PCM)");
+                OnClipReady(directClip);
+                yield break;
+            }
+            Debug.LogWarning($"[HeadMovement] direct WAV decode skipped for {Path.GetFileName(filePath)} ({directErr}); falling back to UnityWebRequest");
+        }
+
         // On most platforms, we need the "file://" prefix to read directly
         // For Android, UnityWebRequest can handle it without the prefix, but
         // using "file://" will work cross-platform (except WebGL).
@@ -904,14 +916,15 @@ public class HeadMovement : MonoBehaviour
         yield return www.SendWebRequest();
 
         // Check for errors
-        if (www.result is UnityWebRequest.Result.ConnectionError or UnityWebRequest.Result.ProtocolError)
+        if (www.result != UnityWebRequest.Result.Success)
         {
             Debug.LogError($"Error loading audio: {www.error}");
             OnClipReady(SilentClip());
         }
         else
         {
-            OnClipReady(DownloadHandlerAudioClip.GetContent(www));
+            AudioClip loaded = DownloadHandlerAudioClip.GetContent(www);
+            OnClipReady(loaded != null ? loaded : SilentClip());
         }
     }
 

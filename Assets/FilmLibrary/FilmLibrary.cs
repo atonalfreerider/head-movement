@@ -518,7 +518,7 @@ public class FilmLibrary : MonoBehaviour
         }
 
         cards.Clear();
-        foreach (LibraryEntry e in data.Films)
+        foreach (LibraryEntry e in LibraryData.FilterAndSort(data.Films, "all"))
         {
             Card c = new() { Entry = e };
             c.Root = Container(libRoot, $"Card {e.Id}");
@@ -565,6 +565,7 @@ public class FilmLibrary : MonoBehaviour
     static string MetaText(LibraryEntry e)
     {
         List<string> parts = new();
+        if (!string.IsNullOrEmpty(e.BadgeText)) parts.Add(e.BadgeText);
         if (!string.IsNullOrEmpty(e.DurationText)) parts.Add(e.DurationText);
         if (e.Chapters.Count > 0) parts.Add(e.Chapters.Count == 1 ? "1 chapter" : $"{e.Chapters.Count} chapters");
         return string.Join("   ·   ", parts);

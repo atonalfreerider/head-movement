@@ -328,6 +328,7 @@ namespace HmVr
 
         /// <summary>cameras this mode switched off (their Camera component only), switched back on at Exit</summary>
         readonly List<Camera> disabledCameras = new();
+        readonly List<AudioListener> disabledListeners = new();
         float sweepUntil = -1f;
         bool sweepLogged;
         VRTKLite.SDK.SDKManager sdkManager;
@@ -339,6 +340,7 @@ namespace HmVr
         /// camera without a target texture is switched off here (the Camera component, never the GameObject: its tracking and children
         /// keep working) - right after the rig is built, every frame for 2 s after it and after each SDKManager setup change (its Start
         /// may run later). Cameras rendering into a texture, cameras under the rig and the head camera's overlay stack are left alone.
+        /// Also disables any non-rig AudioListener so VR Head owns the sole active AudioListener (prevents Quest 3 FMOD listener conflicts).
         /// </summary>
         void SweepCameras(bool restartWindow)
         {
@@ -357,9 +359,21 @@ namespace HmVr
                 (names ??= new List<string>()).Add(PathOf(c.transform));
             }
 
+            // Ensure VR Head has the ONLY enabled AudioListener in VR (VRTKLite's OpenXR Display/head carries one too)
+            AudioListener rigListener = head.GetComponent<AudioListener>();
+            if (rigListener != null && !rigListener.enabled) rigListener.enabled = true;
+            AudioListener.pause = false;
+            if (AudioListener.volume <= 0f) AudioListener.volume = 1f;
+            foreach (AudioListener al in FindObjectsByType<AudioListener>(FindObjectsInactive.Exclude))
+            {
+                if (al == null || !al.enabled || al.transform.IsChildOf(rig.transform)) continue;
+                al.enabled = false;
+                if (!disabledListeners.Contains(al)) disabledListeners.Add(al);
+            }
+
             if (names != null)
             {
-                string line = $"HM-PERF cameras: disabled {string.Join(", ", names)} (only VR Head renders)";
+                string line = $"HM-PERF cameras: disabled {string.Join(", ", names)} (only VR Head renders; disabledListeners={disabledListeners.Count})";
                 if (!sweepLogged) Debug.Log(line);
                 else Note(line);
                 sweepLogged = true;
@@ -394,6 +408,12 @@ namespace HmVr
             }
 
             disabledCameras.Clear();
+            foreach (AudioListener al in disabledListeners)
+            {
+                if (al != null) al.enabled = true;
+            }
+
+            disabledListeners.Clear();
             sweepUntil = -1f;
             sweepLogged = false;
         }

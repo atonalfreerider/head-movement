@@ -112,4 +112,73 @@ public class SmplxRuntimeIkTests
         Assert.Greater(preSigned, 0.09f);
         Assert.Less(Vector3.Distance(clearHand, resolved), 1e-6f);
     }
+
+    [Test]
+    public void BackwardsTwistedSpine_UnwrapsIntoPelvisPreservingChestFacing()
+    {
+        // Simulate a monocular intro failure: pelvis rotated ~170 deg wrong, spine twisted -175 deg to compensate
+        Quaternion pelvis = Quaternion.Euler(0f, 170f, 0f);
+        Quaternion s1 = Quaternion.Euler(0f, -65f, 0f);
+        Quaternion s2 = Quaternion.Euler(0f, -60f, 0f);
+        Quaternion s3 = Quaternion.Euler(0f, -50f, 0f);
+
+        Quaternion chestBefore = pelvis * s1 * s2 * s3;
+        Vector3 chestFwdBefore = chestBefore * Vector3.forward;
+
+        bool changed = SmplxRuntimeIkSolver.UnwrapAndClampSpine(
+            ref pelvis, ref s1, ref s2, ref s3,
+            maxVertTwistDeg: 22f, maxTotalTwistDeg: 56f, maxVertSwingDeg: 36f);
+
+        Assert.IsTrue(changed, "Impossible -175 deg spinal twist must be unwrapped");
+
+        SmplxRuntimeIkSolver.SwingTwistDecompose(s1, Vector3.up, out _, out _, out float t1);
+        SmplxRuntimeIkSolver.SwingTwistDecompose(s2, Vector3.up, out _, out _, out float t2);
+        SmplxRuntimeIkSolver.SwingTwistDecompose(s3, Vector3.up, out _, out _, out float t3);
+        Assert.LessOrEqual(Mathf.Abs(t1 + t2 + t3), 56.5f, $"Total spine twist must be <= 56 deg, got {t1 + t2 + t3:0.1}");
+
+        // Upper chest world facing must stay aligned with its original camera-verified direction
+        Quaternion chestAfter = pelvis * s1 * s2 * s3;
+        Vector3 chestFwdAfter = chestAfter * Vector3.forward;
+        Assert.Less(Vector3.Angle(chestFwdBefore, chestFwdAfter), 2.0f,
+            $"Chest facing should be preserved after unwrapping twist into pelvis (before={chestFwdBefore}, after={chestFwdAfter})");
+    }
+
+    [Test]
+    public void ElbowHingeClamp_PreventsBackwardHyperextension()
+    {
+        // Forearm along +X, chest forward +Z: bending toward -Z (backward hyperextension by 65 deg) must be clamped
+        Quaternion hyperExtended = Quaternion.AngleAxis(65f, Vector3.up); // rotates +X toward -Z
+        Quaternion clampedRot = SmplxRuntimeIkSolver.ClampHingeJoint(
+            hyperExtended, Vector3.right, Vector3.forward,
+            maxFlexDeg: 152f, maxHyperExtDeg: 8f, maxLateralDeg: 20f, maxTwistDeg: 95f, out bool clamped);
+
+        Assert.IsTrue(clamped, "65 deg backward elbow hyperextension must be clamped");
+        Vector3 dir = clampedRot * Vector3.right;
+        Assert.GreaterOrEqual(dir.z, -Mathf.Sin(9f * Mathf.Deg2Rad), $"Clamped forearm still hyperextended: {dir}");
+
+        // Natural 90 deg forward flexion (rotates +X toward +Z) must stay untouched
+        Quaternion naturalFlex = Quaternion.AngleAxis(-90f, Vector3.up);
+        SmplxRuntimeIkSolver.ClampHingeJoint(
+            naturalFlex, Vector3.right, Vector3.forward,
+            maxFlexDeg: 152f, maxHyperExtDeg: 8f, maxLateralDeg: 20f, maxTwistDeg: 95f, out bool flexClamped);
+        Assert.IsFalse(flexClamped, "Natural 90 deg elbow flexion should not be clamped");
+    }
+
+    [Test]
+    public void BackSideHand_ClearsOutwardOffPartnerBackNeverBetweenChests()
+    {
+        // Partner torso centered at (0, 1.1, 0), facing +Z (chest = +Z, back = -Z)
+        var caps = new List<SmplxRuntimeIkSolver.Capsule>
+        {
+            new() { A = new Vector3(0f, 0.9f, 0f), B = new Vector3(0f, 1.35f, 0f), Radius = 0.13f }
+        };
+        // Leader's right hand resting on follower's back (-Z side), slightly penetrating at z = -0.05
+        Vector3 handOnBack = new(0.02f, 1.22f, -0.05f);
+        Vector3 partnerBackHint = Vector3.back; // -Z
+        Vector3 resolved = SmplxRuntimeIkSolver.ResolveHandAgainstCapsules(
+            handOnBack, caps, 0.018f, 0.14f, out _, out bool pushed, partnerBackHint);
+
+        Assert.IsTrue(pushed, "Hand slightly inside partner's back should be pushed smoothly to outer back surface");
+        Assert.Less(resolved.z, -0.13f, $"Back-side hand must exit off partner's -Z back, NEVER forward into +Z chest gap! Got {resolved}");
+    }
 }
