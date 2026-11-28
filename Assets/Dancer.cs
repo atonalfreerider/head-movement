@@ -520,6 +520,44 @@ public class Dancer : MonoBehaviour
     }
 
     List<Vector3> blendScratch;
+    readonly List<Vector3> externalPoseLocal = new(24);
+    int lastFrameNumber = -1;
+    float lastBeatIntensity;
+    bool hasExternalPose;
+
+    /// <summary>
+    /// Re-render the skeleton lines and spine beads directly from the Gaussian splat / post-IK rig's
+    /// exact 24 world joint positions so the skeleton and Gaussian splat NEVER disagree. Zero GC.
+    /// </summary>
+    public void SyncFromWorldJoints(Vector3[] worldJoints24)
+    {
+        if (worldJoints24 == null || worldJoints24.Length < 24 || PosesByFrame == null || PosesByFrame.Length == 0)
+            return;
+        int frame = lastFrameNumber >= 0 ? Mathf.Clamp(lastFrameNumber, 0, PosesByFrame.Length - 1) : 0;
+        externalPoseLocal.Clear();
+        for (int j = 0; j < 24; j++)
+        {
+            externalPoseLocal.Add(transform.InverseTransformPoint(worldJoints24[j]));
+        }
+
+        hasExternalPose = true;
+        List<Vector3> keep = PosesByFrame[frame];
+        PosesByFrame[frame] = externalPoseLocal;
+        try
+        {
+            SetPoseToFrameInternal(frame, lastBeatIntensity, currentColours);
+        }
+        finally
+        {
+            PosesByFrame[frame] = keep;
+        }
+    }
+
+    /// <summary>Current 24-joint pose in Dancer local space (uses live Gaussian-splat/IK pose when synced for this frame).</summary>
+    List<Vector3> PoseAt(int frameNumber) =>
+        hasExternalPose && frameNumber == lastFrameNumber && externalPoseLocal.Count >= 24
+            ? externalPoseLocal
+            : PosesByFrame[frameNumber];
 
     /// <summary>sub-frame pose (Assets/Film slow motion via HeadMovement.DriveExternally): the joints lerp between frames
     /// f0 and f1 at k (a NaN joint keeps the nearer frame's value); colours, jerk and everything keyed by frame use the
@@ -560,6 +598,14 @@ public class Dancer : MonoBehaviour
     /// the estimated load in physics mode); null = the legacy jerk x beat-intensity glow</param>
     public void SetPoseToFrame(int frameNumber, float beatIntensity, Color[] jointColours = null)
     {
+        lastFrameNumber = frameNumber;
+        lastBeatIntensity = beatIntensity;
+        hasExternalPose = false;
+        SetPoseToFrameInternal(frameNumber, beatIntensity, jointColours);
+    }
+
+    void SetPoseToFrameInternal(int frameNumber, float beatIntensity, Color[] jointColours)
+    {
         List<Vector3> pose = PosesByFrame[frameNumber];
         currentColours = jointColours;
         if (spanHidden)
@@ -595,20 +641,15 @@ public class Dancer : MonoBehaviour
 
                 followSpineBeads.SetChain(spineJoints, spineColours);
 
+                // Use exact hip joint positions (no artificial 1.5x widening) so skeleton legs sit squarely inside the Gaussian splat legs
                 Vector3[] legsArray = new Vector3[smplFollowLegs.Length];
                 for (int i = 0; i < smplFollowLegs.Length; i++)
                 {
                     int x = smplFollowLegs[i];
                     legsArray[i] = x switch
                     {
-                        (int)SmplJoint.L_Hip => Vector3.LerpUnclamped(pose[(int)SmplJoint.R_Hip], pose[x],
-                            1.5f),
-                        (int)SmplJoint.R_Hip => Vector3.LerpUnclamped(pose[(int)SmplJoint.L_Hip], pose[x],
-                            1.5f),
-                        0 => Vector3.LerpUnclamped(pose[(int)SmplJoint.L_Knee], pose[(int)SmplJoint.L_Ankle],
-                            1.2f),
-                        -1 => Vector3.LerpUnclamped(pose[(int)SmplJoint.R_Knee], pose[(int)SmplJoint.R_Ankle],
-                            1.2f),
+                        0 => Vector3.LerpUnclamped(pose[(int)SmplJoint.L_Knee], pose[(int)SmplJoint.L_Ankle], 1.12f),
+                        -1 => Vector3.LerpUnclamped(pose[(int)SmplJoint.R_Knee], pose[(int)SmplJoint.R_Ankle], 1.12f),
                         _ => pose[x]
                     };
                 }
@@ -690,16 +731,14 @@ public class Dancer : MonoBehaviour
                 leadArmsRenderer.positionCount = armsBez.Length;
                 leadArmsRenderer.SetPositions(armsBez);
 
-                // LEFT LEG
+                // LEFT LEG (exact hip joint, no artificial widening)
                 Vector3[] leftLegArray = new Vector3[smplLeadLeftLeg.Length];
                 for (int i = 0; i < smplLeadLeftLeg.Length; i++)
                 {
                     int x = smplLeadLeftLeg[i];
                     leftLegArray[i] = x switch
                     {
-                        0 => Vector3.LerpUnclamped(pose[(int)SmplJoint.L_Knee], pose[(int)SmplJoint.L_Ankle],
-                            1.2f),
-                        (int)SmplJoint.L_Hip => Vector3.LerpUnclamped(pose[(int)SmplJoint.R_Hip], pose[x], 1.2f),
+                        0 => Vector3.LerpUnclamped(pose[(int)SmplJoint.L_Knee], pose[(int)SmplJoint.L_Ankle], 1.12f),
                         _ => pose[x]
                     };
                 }
@@ -717,16 +756,14 @@ public class Dancer : MonoBehaviour
 
                 leadLeftLegRenderer.colorGradient = LineGradient(leadLeftLegColorKeys, leadLeftLegAlphaKeys);
 
-                // RIGHT LEG
+                // RIGHT LEG (fix: use R_Knee for right heel, exact R_Hip without widening)
                 Vector3[] rightLegArray = new Vector3[smplLeadRightLeg.Length];
                 for (int i = 0; i < smplLeadRightLeg.Length; i++)
                 {
                     int x = smplLeadRightLeg[i];
                     rightLegArray[i] = x switch
                     {
-                        0 => Vector3.LerpUnclamped(pose[(int)SmplJoint.L_Knee], pose[(int)SmplJoint.R_Ankle],
-                            1.2f),
-                        (int)SmplJoint.R_Hip => Vector3.LerpUnclamped(pose[(int)SmplJoint.L_Hip], pose[x], 1.2f),
+                        0 => Vector3.LerpUnclamped(pose[(int)SmplJoint.R_Knee], pose[(int)SmplJoint.R_Ankle], 1.12f),
                         _ => pose[x]
                     };
                 }
@@ -1049,14 +1086,14 @@ public class Dancer : MonoBehaviour
 
     public Role DancerRole => Role;
 
-    public Vector3 Joint(int frameNumber, SmplJoint joint) => PosesByFrame[frameNumber][(int)joint];
+    public Vector3 Joint(int frameNumber, SmplJoint joint) => PoseAt(frameNumber)[(int)joint];
 
     /// <summary>
     /// Mass-weighted torso centre (pelvis/spine), a rough centre of mass for connection physics
     /// </summary>
     public Vector3 CenterOfMass(int frameNumber)
     {
-        List<Vector3> pose = PosesByFrame[frameNumber];
+        List<Vector3> pose = PoseAt(frameNumber);
         return pose[(int)SmplJoint.Pelvis] * 0.4f + pose[(int)SmplJoint.Spine1] * 0.3f +
                pose[(int)SmplJoint.Spine2] * 0.2f + pose[(int)SmplJoint.Spine3] * 0.1f;
     }

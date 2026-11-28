@@ -181,4 +181,46 @@ public class SmplxRuntimeIkTests
         Assert.IsTrue(pushed, "Hand slightly inside partner's back should be pushed smoothly to outer back surface");
         Assert.Less(resolved.z, -0.13f, $"Back-side hand must exit off partner's -Z back, NEVER forward into +Z chest gap! Got {resolved}");
     }
+
+    [Test]
+    public void TwoBoneIk_PreservesExactBoneLengthsAndUnitScale()
+    {
+        // Verify IK never rescales bones or stretches limb lengths
+        GameObject root = new("Root");
+        GameObject hip = new("Hip");
+        GameObject knee = new("Knee");
+        GameObject ankle = new("Ankle");
+        try
+        {
+            hip.transform.SetParent(root.transform, false);
+            knee.transform.SetParent(hip.transform, false);
+            ankle.transform.SetParent(knee.transform, false);
+
+            hip.transform.localPosition = new Vector3(0f, 0.90f, 0f);
+            knee.transform.localPosition = new Vector3(0f, -0.42f, 0.02f);
+            ankle.transform.localPosition = new Vector3(0f, -0.40f, -0.02f);
+
+            float thighBefore = Vector3.Distance(hip.transform.position, knee.transform.position);
+            float shinBefore = Vector3.Distance(knee.transform.position, ankle.transform.position);
+
+            SmplxRuntimeIkSolver.ApplyTwoBoneToTransforms(
+                hip.transform, knee.transform, ankle.transform,
+                ankle.transform.position + new Vector3(0.05f, 0.10f, 0.03f),
+                Vector3.forward, 1f, 2.5f);
+
+            float thighAfter = Vector3.Distance(hip.transform.position, knee.transform.position);
+            float shinAfter = Vector3.Distance(knee.transform.position, ankle.transform.position);
+
+            Assert.AreEqual(thighBefore, thighAfter, 1e-5f, "Thigh bone length must never change");
+            Assert.AreEqual(shinBefore, shinAfter, 1e-5f, "Shin bone length must never change");
+            Assert.Less(Vector3.Distance(Vector3.one, root.transform.lossyScale), 1e-5f);
+            Assert.Less(Vector3.Distance(Vector3.one, hip.transform.lossyScale), 1e-5f);
+            Assert.Less(Vector3.Distance(Vector3.one, knee.transform.lossyScale), 1e-5f);
+            Assert.Less(Vector3.Distance(Vector3.one, ankle.transform.lossyScale), 1e-5f);
+        }
+        finally
+        {
+            Object.DestroyImmediate(root);
+        }
+    }
 }

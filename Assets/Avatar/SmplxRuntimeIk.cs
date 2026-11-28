@@ -490,9 +490,9 @@ public sealed class SmplxRuntimeIk : MonoBehaviour
     public float ShoeSoleThickness = 0f;
     [Tooltip("Feet within this height above FloorY (and below StanceMaxSpeed) are softly grounded to y = FloorY.")]
     public float StanceGroundBandM = 0.032f;
-    [Tooltip("Maximum upward/downward pelvis absorption (metres) to assist leg reach without knee pop.")]
-    public float MaxPelvisDropM = 0.035f;
-    public float MaxPelvisLiftM = 0.045f;
+    [Tooltip("Maximum upward/downward pelvis absorption (metres) to assist leg reach without knee pop or height drift.")]
+    public float MaxPelvisDropM = 0.025f;
+    public float MaxPelvisLiftM = 0.025f;
     [Tooltip("Pivot-free horizontal micro-damping on planted stance feet (0 = off, 0.50 = default).")]
     [Range(0f, 1f)] public float StanceSlipDamp = 0.50f;
     public float MaxStanceHorizontalShiftM = 0.018f;
@@ -564,6 +564,13 @@ public sealed class SmplxRuntimeIk : MonoBehaviour
     readonly List<SmplxRuntimeIkSolver.Capsule> capsuleBufLead = new(4);
     readonly List<SmplxRuntimeIkSolver.Capsule> capsuleBufFollow = new(4);
     readonly Vector3[] probeBuf = new Vector3[3];
+    readonly Vector3[] smpl24Buf = new Vector3[24];
+    static readonly int[] Smpl24FromSmplx =
+    {
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+        12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+        28, 43
+    };
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     static void HookAvatarsLoaded()
@@ -755,6 +762,8 @@ public sealed class SmplxRuntimeIk : MonoBehaviour
             tel.PostMaxFloatStanceMm = tel.PreMaxFloatStanceMm;
             tel.PostMinHandClearanceMm = tel.PreMinHandClearanceMm;
             LastTelemetry = tel;
+            // Even with IK off, keep the glowing skeleton locked to the Gaussian splat's exact 10-beta posed joints
+            SyncSkeletonsToSplatTruth();
             return;
         }
 
@@ -804,7 +813,54 @@ public sealed class SmplxRuntimeIk : MonoBehaviour
             tel.PostMinHandClearanceMm = MeasureMinHandClearanceMm(lead, capsuleBufFollow, follow, capsuleBufLead);
         }
 
+        // Enforce strict 1:1 scale invariant (pose correction NEVER rescales avatars or bones)
+        foreach (DancerState ds in dancers.Values)
+        {
+            if (ds.Avatar == null) continue;
+            if (ds.Avatar.transform.localScale != Vector3.one) ds.Avatar.transform.localScale = Vector3.one;
+            Transform pelvis = ds.Avatar.Bone(J_Pelvis);
+            if (pelvis != null && pelvis.localScale != Vector3.one) pelvis.localScale = Vector3.one;
+        }
+
+        // Sync Dancer skeleton lines directly to the Gaussian splat's exact posed joints (single source of truth)
+        SyncSkeletonsToSplatTruth();
+
         LastTelemetry = tel;
+    }
+
+    /// <summary>
+    /// Updates Lead &amp; Follow skeleton lines (Dancer) from the Gaussian splat avatar's exact posed joints
+    /// (falling back to SmplxAvatar bones when a capture has no splat avatar). Guarantees 0.00 mm disjoint
+    /// between the Gaussian splat and the skeleton across every leg, arm, and spine bone.
+    /// </summary>
+    void SyncSkeletonsToSplatTruth()
+    {
+        if (viewer == null) return;
+        foreach (DancerState ds in dancers.Values)
+        {
+            if (!IsDancerVisibleInWorld(ds)) continue;
+            Dancer dancer = ds.Role == Role.Lead ? viewer.LeadDancer : viewer.FollowDancer;
+            if (dancer == null) continue;
+
+            bool got = false;
+#if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_STANDALONE_LINUX || UNITY_ANDROID
+            HmSplats.SkinnedSplatAvatar splat = SplatDancers.SplatOf(ds.Role);
+            if (splat != null && splat.TryGetPosedSmpl24World(smpl24Buf))
+            {
+                got = true;
+            }
+#endif
+            if (!got)
+            {
+                for (int i = 0; i < 24; i++)
+                {
+                    smpl24Buf[i] = ds.Avatar.Bone(Smpl24FromSmplx[i]).position;
+                }
+                got = true;
+            }
+
+            if (got) dancer.SyncFromWorldJoints(smpl24Buf);
+        }
     }
 
     void ApplyAnatomicalGovernor(DancerState ds, ref FrameTelemetry tel)

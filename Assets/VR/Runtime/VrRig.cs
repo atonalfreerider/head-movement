@@ -41,6 +41,8 @@ namespace HmVr
         bool hasTrackedHead;
         float lowHeadSince = -1f;
         float nextOriginTry;
+        TrackingOriginModeFlags lastQueriedMode = TrackingOriginModeFlags.Unknown;
+        TrackingOriginModeFlags lastQueriedSupported = TrackingOriginModeFlags.Unknown;
         string lastOriginLog;
         // the head in tracking space, the last good reading
         Vector3 lastLocalPos = new(0f, 1.6f, 0f);
@@ -176,29 +178,32 @@ namespace HmVr
             }
 
             floorTracked = floor;
+            lastQueriedMode = mode;
+            lastQueriedSupported = supported;
             // Re-check quickly until genuine floor origin is active, then poll slowly to catch OS/ARSession origin resets
             nextOriginTry = Time.unscaledTime + (floor && hasTrackedHead && lastLocalPos.y >= 0.45f ? 2.0f : 0.5f);
-            EnforceFloorSanity(mode, supported);
+            EnforceFloorSanity();
         }
 
         /// <summary>
-        /// Ensures the dance floor (world y = 0) NEVER sits at eye level.
-        /// In genuine Floor space (STAGE / LOCAL_FLOOR), a seated or standing user's head is >= 0.45 m above y = 0,
-        /// so TrackingSpace stays at y = 0. If the runtime reports Device/LOCAL space OR delivers eye-level poses
-        /// (|headLocalY| &lt; 0.35 m continuously despite Floor being requested — e.g. Quest 3 stationary/no-boundary
-        /// or Unity 6 OpenXR ARSession reset), lift TrackingSpace by EyeHeight so the dance floor sits cleanly on
-        /// the physical floor beneath the user's feet.
+        /// Ensures the dance floor (world y = 0) NEVER sits at eye level, while preserving exact 1:1 physical scale.
+        /// In genuine Floor space (STAGE / LOCAL_FLOOR), TrackingSpace stays at y = 0 and scale = (1, 1, 1).
+        /// Eye-level fallback only engages if the runtime is NOT in Floor mode OR delivers eye-level poses tightly
+        /// around y = 0 (|headLocalY| &lt; 0.15 m continuously for &gt;= 0.4 s — never triggering when crouching or
+        /// setting the headset on a chair).
         /// </summary>
-        void EnforceFloorSanity(TrackingOriginModeFlags mode = TrackingOriginModeFlags.Unknown, TrackingOriginModeFlags supported = TrackingOriginModeFlags.Unknown)
+        void EnforceFloorSanity()
         {
             if (TrackingSpace == null) return;
+            if (TrackingSpace.localScale != Vector3.one) TrackingSpace.localScale = Vector3.one;
+
             bool headLooksEyeLevel = false;
             if (hasTrackedHead)
             {
-                if (lastLocalPos.y < 0.35f)
+                if (Mathf.Abs(lastLocalPos.y) < 0.15f)
                 {
                     if (lowHeadSince < 0f) lowHeadSince = Time.unscaledTime;
-                    headLooksEyeLevel = Time.unscaledTime - lowHeadSince >= 0.25f;
+                    headLooksEyeLevel = Time.unscaledTime - lowHeadSince >= 0.40f;
                 }
                 else
                 {
@@ -213,11 +218,11 @@ namespace HmVr
                 TrackingSpace.localPosition = new Vector3(0f, targetY, 0f);
             }
 
-            string logKey = $"{floorTracked}/{headLooksEyeLevel}/{targetY:0.00}/{mode}/{supported}";
+            string logKey = $"{floorTracked}/{headLooksEyeLevel}/{targetY:0.00}/{lastQueriedMode}/{lastQueriedSupported}";
             if (logKey != lastOriginLog && (hasTrackedHead || inputSubsystems.Count > 0))
             {
                 lastOriginLog = logKey;
-                Debug.Log($"[VrRig] origin={mode} supported={supported} floorTracked={floorTracked} headLocalY={lastLocalPos.y:0.000} eyeLevelFallback={headLooksEyeLevel} trackingSpaceY={targetY:0.00}");
+                Debug.Log($"[VrRig] origin={lastQueriedMode} supported={lastQueriedSupported} floorTracked={floorTracked} headLocalY={lastLocalPos.y:0.000} eyeLevelFallback={headLooksEyeLevel} trackingSpaceY={targetY:0.00} scale={transform.localScale.x:0.000}");
             }
         }
 

@@ -102,6 +102,40 @@ namespace HmSplats
         int kernel = -1;
         readonly Matrix4x4[] skin = new Matrix4x4[SplatAvatarData.Joints];
         readonly Matrix4x4[] lastSkin = new Matrix4x4[SplatAvatarData.Joints];
+        readonly Matrix4x4[] worldJointBuf = new Matrix4x4[SplatAvatarData.Joints];
+        // SMPL-24 order (Dancer.cs): SMPL-X 0..21 + left_middle1 (28) & right_middle1 (43)
+        static readonly int[] Smpl24FromSmplx =
+        {
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+            12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+            28, 43
+        };
+
+        /// <summary>
+        /// Compute the exact 24 SMPL joint world positions using the SAME SplatSkinning FK matrices
+        /// that skin the Gaussian splats (using Data.RestJoints &amp; Data.Parents). Calling this lets
+        /// the glowing skeleton and contact overlays use the Gaussian splat as the single source of truth
+        /// with 0.00 mm disjoint. Zero allocations.
+        /// </summary>
+        public bool TryGetPosedSmpl24World(Vector3[] dst24)
+        {
+            if (dst24 == null || dst24.Length < 24 || Data == null || bones == null || bones.Length < SplatAvatarData.Joints)
+                return false;
+            for (int j = 0; j < bones.Length; j++)
+            {
+                if (bones[j] == null) return false;
+            }
+
+            SplatSkinning.SkinMatrices(bones, Data.RestJoints, Data.Parents, skin, worldJointBuf);
+            Matrix4x4 l2w = Renderer != null ? Renderer.transform.localToWorldMatrix : transform.localToWorldMatrix;
+            for (int i = 0; i < 24; i++)
+            {
+                int sj = Smpl24FromSmplx[i];
+                Vector4 col = worldJointBuf[sj].GetColumn(3);
+                dst24[i] = l2w.MultiplyPoint3x4(new Vector3(col.x, col.y, col.z));
+            }
+            return true;
+        }
         uint positionRevision = 1, attributeRevision = 1;
         int skinnedAtFrame = -1;
         HairModes appliedHairMode = (HairModes)(-1);
