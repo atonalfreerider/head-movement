@@ -102,6 +102,15 @@ public class FilmCamera
     public string PovCamera { get; private set; }
     public float PovVideoOpacity { get; private set; }
     public string PovComposite { get; private set; } = "3d_over_video";
+    // a fly_to_camera shot's flight (John v5 review: "back out of POV more smoothly and switch to frustum mode where we see all footage playing
+    // in the 3d world as we orbit smoothly and enter smoothly to the next POV"): the eased progress 0..1 (-1: no flight), the phone left (null
+    // when the previous shot was no POV), the phone entered, whether the left phone's video was still full at the flight's start
+    // (its fade_out_s ~ 0, no pull-back) and the frustums' ramp in ("frustums_in_k", 0: already showing, the overview before)
+    public float FlightK { get; private set; } = -1f;
+    public string FlightFrom { get; private set; }
+    public string FlightTo { get; private set; }
+    public bool FlightFromVideo { get; private set; }
+    public float FlightFrustumsIn { get; private set; } = 0.2f;
     public FilmPose Last { get; private set; }
     public FilmShot Current { get; private set; }
 
@@ -188,6 +197,8 @@ public class FilmCamera
         Current = s;
         PovCamera = null;
         PovVideoOpacity = 0f;
+        FlightK = -1f;
+        FlightFrom = FlightTo = null;
         TransitionShot = CameraShot = null;
         TransitionU = 0f;
         if (s == null) return Default(film);
@@ -463,6 +474,20 @@ public class FilmCamera
         Vector3 c = CoupleFollow(s, film);
         // 9:16 stands further back (the narrow frame) unless the shot names its own radius_vertical_m (the heat films' closer portrait framing)
         if (Vertical) radius = s.Camera["radius_vertical_m"] != null ? s.P("radius_vertical_m", radius) : radius * 1.25f;
+        // v6 (John v6 review: "go to feet in gauss splat ... and travel up to torso", "orbit the feet and then move upward and out"): opt-in
+        // radius_end_m / height_end_m / look_height_end_m - the orbit's distance, eye height and look height ease (smootherstep) from their
+        // start values to these over rise_s seconds, beginning rise_start_s into the shot (default: the whole shot)
+        if (s.Camera["radius_end_m"] != null || s.Camera["height_end_m"] != null || s.Camera["look_height_end_m"] != null)
+        {
+            float r0 = s.P("rise_start_s", 0f);
+            float rd = Mathf.Max(0.1f, s.P("rise_s", s.F1 - s.F0 - r0));
+            float u = Mathf.Clamp01((film - s.F0 - r0) / rd);
+            u = u * u * u * (u * (u * 6f - 15f) + 10f);
+            radius = Mathf.Lerp(radius, s.P("radius_end_m", radius), u);
+            height = Mathf.Lerp(height, s.P("height_end_m", height), u);
+            lookH = Mathf.Lerp(lookH, s.P("look_height_end_m", lookH), u);
+        }
+
         // v4.2 (dancecap UNITY_CONTRACT_v4 I): the closer slow orbit - the block's offset is 0.8 x v4.1's; next to a phone way it eases (closer_in_s /
         // closer_out_s, smootherstep) back to v4.1's distance at the way, so the way's live end state - and the way - are v4.1's. A pure function of film
         // time: the eye's offset about the look point scales (radius, the height above the look point, the inline lift's cap), never the look point
@@ -490,7 +515,7 @@ public class FilmCamera
         // shot's start, drift_deg_s = how fast it glides from there; a camera that stays on one side of the room instead of circling the couple
         float phi = WorldAzimuth(s, film, out float wphi) ? wphi
             : s.Camera["azimuth_deg"] != null
-            ? (s.P("azimuth_deg", 0f) + s.P("drift_deg_s", 0f) * Mathf.Max(0f, film - s.F0)) * Mathf.Deg2Rad
+            ? (s.P("azimuth_deg", 0f) + s.P("drift_deg_s", 0f) * DriftTime(s, film)) * Mathf.Deg2Rad
             : SideAzimuth(s, 1) + RunAngle(s, film, r => OrbitRate(r));
         if (s.Flow?.Track != null && s.Flow.Track.TryLift(film, out float trackLift))
         {
@@ -817,6 +842,46 @@ public class FilmCamera
             FilmPose from = s.Prev != null ? Pose(s.Prev, film, depth + 1) : Default(film);
             float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(tau / fly));
             k = Mathf.SmoothStep(0f, 1f, k); // ease harder into the lens
+            if (depth == 0)
+            {
+                FlightK = k;
+                FlightTo = cam;
+                bool prevPov = s.Prev != null && s.Prev.Mode == "fly_to_camera";
+                FlightFrom = prevPov ? s.Prev.S("camera", "06") : null;
+                FlightFromVideo = prevPov && s.Prev.P("fade_out_s", 0.8f) < 0.05f && s.Prev.P("pull_back_s", 3.4f) <= 0.001f;
+                FlightFrustumsIn = s.P("frustums_in_k", 0.2f);
+            }
+            if (s.S("fly_path", "straight") == "arc")
+            {
+                // leave the last lens backwards to a wider radius, orbit round the couple (centre frozen at the shot's first instant, so
+                // the path does not wobble with their travel), move in to the next lens: a circular arc whose radius swells by
+                // arc_out_m (default 45 % of the mean radius, >= 1.2 m) in the middle; exact at both ends, the lens kept on the couple.
+                // The start is the previous lens itself (its pose at this shot's first instant), not its pull-back
+                if (s.Prev != null && s.Prev.Mode == "fly_to_camera") from = Pose(s.Prev, s.F0, depth + 1);
+                Vector3 centre = targets.CoupleCentre(clock.Dance(s.F0));
+                float out_ = s.P("arc_out_m", -1f);
+                if (s.Prev != null && s.Prev.Mode != "fly_to_camera")
+                {
+                    // v7 (John: "the camera motion at 0:20 is very jagged"): from a 3D shot (an orbit, a zoom) the flight starts at that shot's
+                    // LAST pose (frozen: a later instant of it follows the next segment's dance, the couple's floor spot jumps at a cut) and the
+                    // lens follows an explicit look point - from the old look point onto the couple (first 60 % of the flight), then it settles
+                    // onto the phone's own orientation (last 40 %); no slerp that can swing the lens past the dancers onto empty floor
+                    from = Pose(s.Prev, s.F0 - 1e-3f, depth + 1);
+                    Vector3 eye = ArcEye(from.Eye, pov.Eye, centre, k, out_);
+                    float ka = Mathf.Clamp01(k / 0.6f);
+                    ka = ka * ka * ka * (ka * (ka * 6f - 15f) + 10f);
+                    Vector3 look = Vector3.Lerp(from.Look, targets.CoupleCentre(dance) + Vector3.up * 0.95f, ka);
+                    Quaternion aim = Quaternion.LookRotation((look - eye).sqrMagnitude > 1e-6f ? look - eye : pov.Rotation() * Vector3.forward, Vector3.up);
+                    float ks = Mathf.Clamp01((k - 0.6f) / 0.4f);
+                    ks = ks * ks * ks * (ks * (ks * 6f - 15f) + 10f);
+                    FilmPose fp = FilmPose.FromRotation(eye, Quaternion.Slerp(aim, pov.Rotation(), ks), Mathf.Lerp(from.Fov, pov.Fov, k));
+                    fp.LensShift = Vector2.Lerp(from.LensShift, pov.LensShift, k);
+                    return fp;
+                }
+
+                return Fly(from, pov, k, ArcEye(from.Eye, pov.Eye, centre, k, out_));
+            }
+
             return Fly(from, pov, k);
         }
 
@@ -830,6 +895,8 @@ public class FilmCamera
             return pov;
         }
 
+        // pull_back_s 0: the eye stays at the lens after the fade-out (v6: "removes the background" - the footage fades, the splats stay)
+        if (pull <= 0.001f) return pov;
         // pull back out of the lens: dolly back and up, turn toward the couple, widen
         float k2 = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((t2 - fin - hold - fout) / Mathf.Max(0.1f, pull)));
         Vector3 couple = targets.CoupleCentre(dance) + Vector3.up * 0.95f;
@@ -838,12 +905,29 @@ public class FilmCamera
         return Fly(pov, end, k2);
     }
 
-    /// <summary>straight flight between two poses: position lerp, rotation slerp (incl. roll), FOV lerp</summary>
-    static FilmPose Fly(FilmPose a, FilmPose b, float k)
+    /// <summary>eye on a circular arc about a vertical axis through centre: the angle turns the short way round, radius and
+    /// height ease from one end to the other (exactly a at k = 0 and b at k = 1)</summary>
+    static Vector3 ArcEye(Vector3 a, Vector3 b, Vector3 centre, float k, float outM = -1f)
+    {
+        Vector3 pa = a - centre, pb = b - centre;
+        float ra = new Vector2(pa.x, pa.z).magnitude, rb = new Vector2(pb.x, pb.z).magnitude;
+        if (ra < 0.3f || rb < 0.3f) return Vector3.Lerp(a, b, k);
+        float angA = Mathf.Atan2(pa.z, pa.x), angB = Mathf.Atan2(pb.z, pb.x);
+        // the turn waits for the back-out and ends before the move in: angle on an inner ease, radius swell sin(pi k)
+        float ka = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.15f, 0.85f, k));
+        float ang = angA + Mathf.DeltaAngle(angA * Mathf.Rad2Deg, angB * Mathf.Rad2Deg) * Mathf.Deg2Rad * ka;
+        float swell = outM >= 0f ? outM : Mathf.Max(1.2f, 0.45f * 0.5f * (ra + rb));
+        float r = Mathf.Lerp(ra, rb, k) + swell * Mathf.Sin(Mathf.PI * Mathf.Clamp01(k));
+        float lift = 0.25f * swell * Mathf.Sin(Mathf.PI * Mathf.Clamp01(k));
+        return centre + new Vector3(Mathf.Cos(ang) * r, Mathf.Lerp(pa.y, pb.y, k) + lift, Mathf.Sin(ang) * r);
+    }
+
+    /// <summary>flight between two poses: position lerp (or the given eye path), rotation slerp (incl. roll), FOV lerp</summary>
+    static FilmPose Fly(FilmPose a, FilmPose b, float k, Vector3? eyeOnPath = null)
     {
         Quaternion ra = a.Rotation(), rb = b.Rotation();
         Quaternion r = Quaternion.Slerp(ra, rb, k);
-        Vector3 eye = Vector3.Lerp(a.Eye, b.Eye, k);
+        Vector3 eye = eyeOnPath ?? Vector3.Lerp(a.Eye, b.Eye, k);
         // mid-flight the lens keeps looking at the couple (both ends look at it): a straight slerp of the two orientations
         // swings the picture away (a black frame with the couple at the bottom, the review's weak second of the flight).
         // The aim is blended in as a bump: 0 at both ends (the poses are exact), strongest in the middle.
@@ -1380,8 +1464,21 @@ public class FilmCamera
         }
 
         if (s.Camera["world_azimuth_deg"] == null) return false;
-        phi = (s.P("world_azimuth_deg", 0f) + s.P("drift_deg_s", 0f) * (film - s.F0)) * Mathf.Deg2Rad;
+        phi = (s.P("world_azimuth_deg", 0f) + s.P("drift_deg_s", 0f) * DriftTime(s, film)) * Mathf.Deg2Rad;
         return true;
+    }
+
+    /// <summary>seconds of drift at film time f: film - F0, except that with "drift_stop_s" N the drift's speed falls linearly to zero
+    /// over the shot's last N seconds (v7, John: "the camera motion at 0:20 is very jagged" - the next flight starts from a camera at rest)</summary>
+    static float DriftTime(FilmShot s, float film)
+    {
+        float tau = Mathf.Max(0f, film - s.F0);
+        float n = s.P("drift_stop_s", 0f);
+        if (n <= 1e-3f) return tau;
+        float a = Mathf.Max(0f, s.F1 - s.F0 - n);
+        if (tau <= a) return tau;
+        float u = Mathf.Min(tau - a, n);
+        return a + u - u * u / (2f * n);
     }
 
     float NextCutAfter(float film)

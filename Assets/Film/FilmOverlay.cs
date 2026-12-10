@@ -251,7 +251,10 @@ public class FilmOverlay : MonoBehaviour
         FilmCamera fc = director.FilmCam;
         if (fc?.PovCamera != null && fc.PovVideoOpacity > 0.05f)
         {
-            string text = director.Sources.VideoShowing ? $"phone {fc.PovCamera} · the original video" : $"phone {fc.PovCamera} · its point of view";
+            // the direction's "camera_names" ({"01": "webcam 1", ...}) names the camera; without it "phone NN" (John v5 review: cam 01 and 02 of
+            // john_larissa_demo are webcams on tripods, only 03 is a phone)
+            string camName = director.Direction?.Root?["camera_names"]?[fc.PovCamera]?.ToString() ?? $"phone {fc.PovCamera}";
+            string text = director.Sources.VideoShowing ? $"{camName} · the original video" : $"{camName} · its point of view";
             // v3: the pill fades in and out with the 3D overlays (the hand-off cover), not at once on the arrival frame
             director.Annotations.Extra.Add(("pov", text, FilmCameraSource.ColourOf(fc.PovCamera), Mathf.Clamp01(fc.PovVideoOpacity * 1.5f) * (1f - director.FlowVideoCover)));
         }

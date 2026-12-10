@@ -1250,7 +1250,18 @@ public class HeadMovement : MonoBehaviour
     /// floor (owner 2026-11-05)</summary>
     void ApplyFootprints()
     {
-        if (floorPatterns != null) floorPatterns.SetVisible(showFloor && showPhysics);
+        if (floorPatterns != null) floorPatterns.SetVisible(showFloor && (showPhysics || filmFootprints));
+    }
+
+    bool filmFootprints;
+
+    /// <summary>film director (v6, John v6 review "go to feet in gauss splat and show footprints"): a shot whose layers name "footprints"
+    /// shows the prints in any skeleton mode, not only physics</summary>
+    public void SetFilmFootprints(bool on)
+    {
+        if (filmFootprints == on) return;
+        filmFootprints = on;
+        ApplyFootprints();
     }
 
     /// <summary>skeleton mode by name (hm_skeleton): physics turns the physics layer on, rhythm turns it off</summary>

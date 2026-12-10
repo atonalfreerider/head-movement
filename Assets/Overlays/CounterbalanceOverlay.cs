@@ -208,6 +208,9 @@ public class CounterbalanceData
 public class CounterbalanceOverlay : MonoBehaviour
 {
     public float FadeSeconds = 0.2f;
+    /// <summary>the COM floor dot + ring size factor (1 = the viewer's 6 / 9 cm; the film director's layer "counterbalance_scale" makes it
+    /// readable from a phone's POV 3-4 m away)</summary>
+    public float MarkerScale { get; private set; } = 1f;
     public float EdgeAlpha = 0.25f;
     public float LowConfidence = 0.6f;
     public float HistorySeconds = 12.6f; // 4 measures at 76 BPM; set from the beat grid
@@ -320,6 +323,14 @@ public class CounterbalanceOverlay : MonoBehaviour
         dirty = true;
     }
 
+    public void SetMarkerScale(float k)
+    {
+        k = Mathf.Clamp(float.IsFinite(k) ? k : 1f, 0.25f, 8f);
+        if (Mathf.Abs(k - MarkerScale) < 1e-4f) return;
+        MarkerScale = k;
+        dirty = true;
+    }
+
     public void SetShowAllPivots(bool on)
     {
         if (ShowAllPivots == on) return;
@@ -382,8 +393,8 @@ public class CounterbalanceOverlay : MonoBehaviour
             Dot = new Vector3(com.x, 0.004f, com.z);
             Dashed = active.Confidence < LowConfidence;
             Color c = Yellow * AxisAlpha;
-            glow.Disc(Dot, 0.06f, c, c * 0.5f);
-            glow.Ring(Dot, 0.09f, 0.01f, c);
+            glow.Disc(Dot, 0.06f * MarkerScale, c, c * 0.5f);
+            glow.Ring(Dot, 0.09f * MarkerScale, 0.01f * Mathf.Sqrt(MarkerScale), c);
             AxisToLeaderM = LeaderDistance(Dot, frame);
             AxisOnLeaderSuppressed = DrawCoupleAxis && AxisToLeaderM < LeaderClearance;
             if (DrawCoupleAxis && !AxisOnLeaderSuppressed)

@@ -54,6 +54,7 @@ public class Annotation3D : MonoBehaviour
         public float Alpha;
         public bool Readout, Fixed;
         public int Size;
+        public int Row, Rows; // a readout list ("row" k of "rows" n, from the top): fixed slots, read top-down 1 2 3 (Rows 0: the plain stack)
         public Vector2 Box;  // laid-out size
         public Vector2 Pos;  // centre
         public string[] Lines;
@@ -204,7 +205,7 @@ public class Annotation3D : MonoBehaviour
                         break;
                     }
                     case "readout":
-                        Readout(a.Id, a.Text, coupleColour, alpha);
+                        Readout(a.Id, a.Text, coupleColour, alpha, false, a.Json.Value<int?>("row") ?? 0, a.Json.Value<int?>("rows") ?? 0);
                         active.Add(a.Id);
                         break;
                 }
@@ -745,10 +746,10 @@ public class Annotation3D : MonoBehaviour
 
     // ------------------------------------------------------------------ labels
 
-    void Readout(string id, string text, Color accent, float alpha, bool small = false)
+    void Readout(string id, string text, Color accent, float alpha, bool small = false, int row = 0, int rows = 0)
     {
         if (string.IsNullOrEmpty(text) || alpha <= 0.002f) return;
-        reqs.Add(new LabelReq { Id = id, Text = text, Accent = accent, Alpha = alpha, Readout = true, Size = small ? -1 : 0 });
+        reqs.Add(new LabelReq { Id = id, Text = text, Accent = accent, Alpha = alpha, Readout = true, Size = small ? -1 : 0, Row = row, Rows = rows });
     }
 
     // ---- label layout state (a pure function of film time + the previous layout: seeks and the first frame snap)
@@ -957,7 +958,7 @@ public class Annotation3D : MonoBehaviour
         placed.Clear();
         // readouts: a stack (9:16: upward from just above the captions; 16:9: downward from the top of the safe area)
         float stackY = vertical ? floorY : topY;
-        foreach (int i in Enumerable.Range(0, reqs.Count).Where(i => reqs[i].Readout).OrderBy(i => reqs[i].Size))
+        foreach (int i in Enumerable.Range(0, reqs.Count).Where(i => reqs[i].Readout && reqs[i].Rows <= 0).OrderBy(i => reqs[i].Size))
         {
             LabelReq r = reqs[i];
             float y = vertical ? stackY + r.Box.y * 0.5f : stackY - r.Box.y * 0.5f;
@@ -967,6 +968,25 @@ public class Annotation3D : MonoBehaviour
             stackY += vertical ? r.Box.y + 8f * unit : -(r.Box.y + 8f * unit);
             reqs[i] = r;
             placed.Add(new Rect(r.Pos - r.Box * 0.5f, r.Box));
+        }
+
+        // a readout list (John v5 review: "the homework bullet points should be listed top down 1 2 3 not bottom up"): n fixed slots of the
+        // tallest shown item's height on the stack, row 0 at the top (9:16) - an item appearing later fills its own slot, nothing moves
+        List<int> listed = Enumerable.Range(0, reqs.Count).Where(i => reqs[i].Readout && reqs[i].Rows > 0).ToList();
+        if (listed.Count > 0)
+        {
+            int rows = listed.Max(i => reqs[i].Rows);
+            float rowH = listed.Max(i => reqs[i].Box.y) + 8f * unit;
+            foreach (int i in listed)
+            {
+                LabelReq r = reqs[i];
+                int slot = vertical ? rows - 1 - Mathf.Clamp(r.Row, 0, rows - 1) : Mathf.Clamp(r.Row, 0, rows - 1);
+                float y = vertical ? stackY + slot * rowH + r.Box.y * 0.5f : stackY - slot * rowH - r.Box.y * 0.5f;
+                r.Pos = new Vector2(vertical ? W * 0.5f : safe.xMin + r.Box.x * 0.5f, y);
+                r.Fixed = true;
+                reqs[i] = r;
+                placed.Add(new Rect(r.Pos - r.Box * 0.5f, r.Box));
+            }
         }
 
         foreach (Rect o in Obstacles) placed.Add(o);

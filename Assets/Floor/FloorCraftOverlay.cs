@@ -492,6 +492,10 @@ public class FloorCraftOverlay : MonoBehaviour
     }
 
     bool dialsOnly;
+    /// <summary>v6 floorcraft "turn_dials" (John v6 review: "show the spiral winding arrow degree clock on the floor overlaid on video"): DialsOnly,
+    /// but a couple turn's dial (the counterbalance spin of a take whose v3 data files it as couple_turn) counts too</summary>
+    public bool DialsAllKinds { get => dialsAllKinds; set { if (dialsAllKinds == value) return; dialsAllKinds = value; dirty = true; } }
+    bool dialsAllKinds;
     public float THeadLength = 0.15f, THeadWidth = 0.13f;
 
     [Header("record (layer floorcraft)")]
@@ -1178,7 +1182,7 @@ public class FloorCraftOverlay : MonoBehaviour
         foreach (FloorCraftData.Dial d in dials)
         {
             if (time < d.T0 || Muted(d.T0, d.T1)) continue;
-            if (dialsOnly && d.Kind != "counterbalance") continue;
+            if (dialsOnly && !dialsAllKinds && d.Kind != "counterbalance") continue;
             bool running = time <= d.T1;
             float run = running ? RunAt(d, time) : d.Degrees;
             float age = time - d.T1;

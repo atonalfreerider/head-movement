@@ -151,8 +151,13 @@ public class FilmDirector : MonoBehaviour
         public float TWidth = float.NaN, OldTWidth = float.NaN, TBrightness = float.NaN; // the leader's T on the floor (m / 0..1)
         public DanceGraphLayer.Mode GraphMode = DanceGraphLayer.Mode.Off;
         public FloorPatterns.FootprintMode Footprints = FloorPatterns.FootprintMode.Recent;
-        public bool DialsOnly;                                          // v3 floorcraft "pivot_dials": only the counterbalance dials and their record
+        public bool FootprintsShown;                                    // v6: the layer "footprints" named (recent | all): prints in any skeleton mode
+        public bool DialsOnly, DialsAllKinds;                                          // v3 floorcraft "pivot_dials": only the counterbalance dials and their record
         public float LimbScale = 1f;                                    // v3 physics_limbs.width_scale: arm and leg lines in physics mode
+        public float FrustumVideo;                                      // layer "frustum_video" (0..1): every phone's frustum with its live footage inside
+        public float FrustumDepth = 1.0f;
+        public float FrustumFlight;                                     // layer "frustum_flight" (0..1): frustum mode during a fly_to_camera flight (v6)                               // layer "frustum_depth_m": the footage's rectangle that far along each phone's axis
+        public float CbScale = 1f;                                      // layer "counterbalance_scale": the COM floor dot + ring size factor
     }
 
     // ------------------------------------------------------------------ INTERFACE.md section 1
@@ -615,6 +620,38 @@ public class FilmDirector : MonoBehaviour
         else
         {
             flowSurfaces.Clear();
+            // layer "frustum_video": every phone's frustum with its live footage inside, standing in the 3D world (the overview orbits)
+            float fv = LayerValue(film, si, l => l.FrustumVideo);
+            float ff = LayerValue(film, si, l => l.FrustumFlight) * CutDip(film, si);
+            fv *= CutDip(film, si);
+            if (ff > 1e-3f && !HeadIsCamera && filmCamera.FlightK >= 0f)
+            {
+                // v6 frustum mode of a flight between two POVs: the phone left shrinks back into its frustum (full at k = 0 when its video
+                // was still full), every phone's footage plays in the 3D world mid-flight, the phone entered grows to fill the frame at
+                // k = 1 (its video takes over at once: fade_in_s 0); the others fade before the lens so the POV frame holds none of them
+                float k = filmCamera.FlightK, kin = filmCamera.FlightFrustumsIn;
+                float rampIn = kin <= 1e-3f ? 1f : Mathf.SmoothStep(0f, 1f, k / kin);
+                float rampOut = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.78f, 0.97f, k));
+                float depth = segLayers[si].FrustumDepth;
+                foreach (string ph in sources.Cameras)
+                {
+                    float a = (ph == filmCamera.FlightFrom && filmCamera.FlightFromVideo ? 1f : rampIn) * (ph == filmCamera.FlightTo ? 1f : rampOut);
+                    if (a * ff > 1e-3f)
+                    {
+                        flowSurfaces.Add(new HmFilm.FlowSurface { Camera = ph, Alpha = Mathf.Min(a * ff, 0.92f), Top = 0f, DepthM = depth, Outline = a * ff, Fill = 0f });
+                    }
+                }
+            }
+            else if (fv > 1e-3f && !HeadIsCamera && filmCamera.PovCamera == null)
+            {
+                float depth = segLayers[si].FrustumDepth;
+                foreach (string ph in sources.Cameras)
+                {
+                    flowSurfaces.Add(new HmFilm.FlowSurface { Camera = ph, Alpha = Mathf.Min(fv, 0.92f), Top = 0f, DepthM = depth, Outline = fv, Fill = 0f });
+                }
+            }
+
+            sources.SetSurfaces(flowSurfaces, dance);
             FlowVideoCover = 0f;
             FlowSplatVisibility = null;
             FlowGhostAlpha = 0f;
@@ -639,7 +676,8 @@ public class FilmDirector : MonoBehaviour
         if (now.AvatarsFadeWithVideo)
         {
             float fade = pov != null && sources.VideoShowing ? Mathf.Clamp01(filmCamera.PovVideoOpacity) : 0f;
-            float a = LayerNowValue(film, si, x => x.Avatar) * Mathf.Clamp01(LayerNowValue(film, si, x => x.Skeleton)) * (1f - (now.AvatarsOverVideo ? 0f : fade));
+            float a = LayerNowValue(film, si, x => x.Avatar) * Mathf.Clamp01(LayerNowValue(film, si, x => x.Skeleton)) * (1f - (now.AvatarsOverVideo ? 0f : fade))
+                      * CutDip(film, si);
             if (Mathf.Abs(a - avatarNow) > 1e-3f)
             {
                 avatarNow = a;
@@ -688,15 +726,21 @@ public class FilmDirector : MonoBehaviour
         l.OldTWidth = s.LayerFloat("old_t_width_m", float.NaN);
         l.TBrightness = s.LayerFloat("t_brightness", float.NaN);
         l.Footprints = footprints == "all" ? FloorPatterns.FootprintMode.All : FloorPatterns.FootprintMode.Recent;
+        l.FootprintsShown = footprints is "recent" or "all";
         l.Timing = footprints is "touchdown_rings_neutral" or "touchdown_rings" || l.RhythmRings;
         l.Tension = view is "orbit" or "physics" && !graphView;
         l.Counterbalance = s.LayerBool("counterbalance", false) && !graphView;
+        l.CbScale = s.LayerFloat("counterbalance_scale", 1f);
+        l.FrustumVideo = s.Layers["frustum_video"] != null ? Mathf.Clamp01(s.Layers.Value<float>("frustum_video")) : 0f;
+        if (s.Layers["frustum_depth_m"] != null) l.FrustumDepth = s.Layers.Value<float>("frustum_depth_m");
+        l.FrustumFlight = s.Layers["frustum_flight"] != null ? Mathf.Clamp01(s.Layers.Value<float>("frustum_flight")) : 0f;
         l.Traces = s.LayerBool("traces", view == "geometry") && !graphView;
         l.Neck = s.LayerBool("neck", false) && !graphView;
         string fc = s.Layers["floorcraft"]?.Type == Newtonsoft.Json.Linq.JTokenType.Boolean
             ? s.LayerBool("floorcraft", false) ? "full_record" : "off"
             : s.LayerString("floorcraft", "off");
-        l.DialsOnly = fc == "pivot_dials";
+        l.DialsOnly = fc is "pivot_dials" or "turn_dials";
+        l.DialsAllKinds = fc == "turn_dials";
         l.Axis = fc is "current_t" or "full_record" or "on" || (l.DialsOnly && s.LayerBool("floorcraft_current_t", false));
         l.Record = fc is "full_record" or "on" || l.DialsOnly;
         l.AllPivots = fc is "full_record" or "on";
@@ -774,6 +818,26 @@ public class FilmDirector : MonoBehaviour
 
     /// <summary>a continuous layer value at film time f: blended from the previous segment's over LayerBlendSeconds
     /// (cuts switch at once)</summary>
+    /// <summary>v6 (John v5 review, 0:20 "drop in on phone pov more smoothly"): a dance-time cut into a segment whose camera sets "cut_dip_s"
+    /// fades the dancers, their skeletons and the frustum footage out over the last cut_dip_s before the cut and back in over the first
+    /// cut_dip_s after it - the jump in dance time happens on an empty stage, not as a pop of the couple. 1 elsewhere</summary>
+    public float CutDip(float film, int si)
+    {
+        if (direction == null || si < 0 || si >= direction.Segments.Count) return 1f;
+        float m = 1f;
+        for (int j = si; j <= si + 1 && j < direction.Segments.Count; j++)
+        {
+            if (j == 0) continue;
+            FilmSegment b = direction.Segments[j];
+            float dip = b.Camera?["cut_dip_s"] != null ? b.Camera.Value<float>("cut_dip_s") : 0f;
+            if (dip <= 1e-3f || Mathf.Abs(direction.Segments[j - 1].D1 - b.D0) <= FilmClock.CutJump) continue;
+            float u = j == si ? (film - b.F0) / dip : (b.F0 - film) / dip;
+            m = Mathf.Min(m, Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(u)));
+        }
+
+        return m;
+    }
+
     float LayerValue(float film, int si, Func<SegLayers, float> get)
     {
         FilmSegment s = direction.Segments[si];
@@ -848,6 +912,7 @@ public class FilmDirector : MonoBehaviour
             }
 
             if (hm.Footprints != null) hm.Footprints.SetMode(savedFootprints);
+            hm.SetFilmFootprints(false);
         }
 
         foreach (KeyValuePair<LineRenderer, (float width, bool on)> kv in savedWidth)
@@ -956,9 +1021,11 @@ public class FilmDirector : MonoBehaviour
             SetHead("avatars", true);
             SetHead("hud", false);
             if (hm.Footprints != null && hm.Footprints.Mode != l.Footprints) hm.Footprints.SetMode(l.Footprints);
+            hm.SetFilmFootprints(l.FootprintsShown);
             if (layers != null)
             {
                 layers.CounterbalanceOverride = l.Counterbalance;
+                if (layers.Counterbalance != null) layers.Counterbalance.SetMarkerScale(l.CbScale);
                 layers.TracesOverride = l.Traces;
                 layers.NeckOverride = l.Neck;
                 layers.AxisOverride = l.Axis;
@@ -978,13 +1045,15 @@ public class FilmDirector : MonoBehaviour
         float graph = value(x => x.Graph);
         // the full-size dance fades with the graph view: avatar opacity scales with the dance's size factor
         avatar *= Mathf.Clamp01(skeleton * 1.0f);
+        float dipNow = CutDip(film, si);
+        avatar *= dipNow;
         if (!l.AvatarsFadeWithVideo && Mathf.Abs(avatar - avatarNow) > 1e-3f)
         {
             avatarNow = avatar;
             hm.SetDirectorAvatarOpacity(avatar);
         }
 
-        float lines = skeleton * value(x => x.Lines);
+        float lines = skeleton * value(x => x.Lines) * dipNow;
         float limb = value(x => x.LimbScale);
         if (Mathf.Abs(lines - skeletonNow) > 1e-3f || Mathf.Abs(limb - limbNow) > 1e-3f) SetSkeletonWidth(lines, limb);
         float contacts = value(x => x.Contacts);
@@ -1030,6 +1099,7 @@ public class FilmDirector : MonoBehaviour
         fc.TBrightness = float.IsNaN(l.TBrightness) ? savedTBrightness : l.TBrightness;
         fc.LabelsOnlyCurrent = l.FcLabelsCurrent;
         fc.DialsOnly = l.DialsOnly;
+        fc.DialsAllKinds = l.DialsAllKinds;
     }
 
     void SetHead(string layer, bool on)

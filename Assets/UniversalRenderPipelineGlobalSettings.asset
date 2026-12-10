@@ -71,22 +71,9 @@ MonoBehaviour:
       - rid: 1768003263077810185
       - rid: 1768003263077810186
       - rid: 1768003263077810187
+      - rid: 8553677293151059968
     m_RuntimeSettings:
-      m_List:
-      - rid: 8184943159175544832
-      - rid: 8184943159175544836
-      - rid: 8184943159175544838
-      - rid: 8184943159175544839
-      - rid: 8184943159175544841
-      - rid: 8184943159175544844
-      - rid: 8184943159175544848
-      - rid: 8184943159175544852
-      - rid: 690976116735737860
-      - rid: 690976116735737861
-      - rid: 1768003263077810179
-      - rid: 1768003263077810182
-      - rid: 1768003263077810184
-      - rid: 1768003263077810185
+      m_List: []
   m_AssetVersion: 11
   m_ObsoleteDefaultVolumeProfile: {fileID: 0}
   m_RenderingLayerNames:
@@ -489,3 +476,7 @@ MonoBehaviour:
         m_ExportShaderVariants: 1
         m_ShaderVariantLogLevel: 0
         m_StripRuntimeDebugShaders: 1
+    - rid: 8553677293151059968
+      type: {class: AlphaUpscaler/RuntimeResources, ns: UnityEngine.Rendering, asm: Unity.RenderPipelines.Core.Runtime}
+      data:
+        m_AlphaUpscaleCS: {fileID: 7200000, guid: f10c23179af641eea368ee165b2e97cf, type: 3}
