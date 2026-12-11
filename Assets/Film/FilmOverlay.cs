@@ -203,10 +203,14 @@ public class FilmOverlay : MonoBehaviour
         float hScale = meter && !float.IsNaN(flowTl.MeterScaleHorizontal) ? flowTl.MeterScaleHorizontal : aspect.LegendScale;
         SkeletonLegend.Scale = vertical ? Mathf.Max(1f, vScale * unit) : Mathf.Max(1f, hScale * unit);
         SkeletonLegend.RightMargin = !vertical && aspect.SafeSide > 0f ? aspect.SafeSide * W : 14f;
+        // owner 2026-12-11: the physics meter sits at the very top right corner of the frame in every shot and aspect
+        SkeletonLegend.TopOverride = 8f * unit;
+        SkeletonLegend.RightMargin = 12f * unit;
         // 16:9: the move caption (lower left) and the graph inset (lower right) are boxes the call-out labels keep out of
         // (9:16: they sit under the top band, which LabelCeiling already excludes)
         List<Rect> obstacles = director.Annotations.Obstacles;
         obstacles.Clear();
+        if (SkeletonLegend.IsDrawn && SkeletonLegend.Alpha > 0.05f) obstacles.Add(SkeletonLegend.Area);   // call-out labels keep out of the meter
         if (!vertical && hudAlpha > 0.05f)
         {
             if (hud.MoveRect.width > 1f) obstacles.Add(hud.MoveRect);

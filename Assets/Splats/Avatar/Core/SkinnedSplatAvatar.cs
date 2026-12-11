@@ -142,6 +142,55 @@ namespace HmSplats
         float appliedOpacityScale = -1f;
         bool hasLast;
 
+        // anatomical highlight (HM_SkinSplats.compute Tint): the Gaussians of a body region glow; see SetHighlight
+        public struct HighlightState
+        {
+            public uint MaskLo, MaskHi;      // SMPL-X joints 0..31 / 32..54 of the region
+            public Color Colour;
+            public float Strength, Steady, BandGain, Band, BandWidth, Time, Pov;
+            public bool HideOthers;          // no region: nothing of this dancer is drawn while Pov > 0 (the other dancer of a glow-only POV shot)
+        }
+
+        GraphicsBuffer shBaseBuffer;
+        HighlightState hl;
+        bool hlOn, hlWasOn;
+        int tintKernel = -1;
+        float hlYMin, hlYMax;
+        uint hlRangeLo = uint.MaxValue, hlRangeHi = uint.MaxValue;
+
+        /// <summary>glow a body region (a joint mask) of this dancer's Gaussians; Strength 0 restores the real colours</summary>
+        public void SetHighlight(HighlightState s)
+        {
+            hl = s;
+            hlOn = s.Strength > 0.002f && (s.MaskLo != 0 || s.MaskHi != 0 || s.HideOthers);
+            if (hlOn && (s.MaskLo != 0 || s.MaskHi != 0) && (s.MaskLo != hlRangeLo || s.MaskHi != hlRangeHi))
+            {
+                // the region's canonical height range (the travelling band runs along it)
+                hlRangeLo = s.MaskLo;
+                hlRangeHi = s.MaskHi;
+                float y0 = float.MaxValue, y1 = float.MinValue;
+                for (int i = 0; i < Data.Count; i += 3)
+                {
+                    float w = 0f;
+                    float4 wt = Data.Weight[i];
+                    int4 jt = Data.JointIndex[i];
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int j = jt[k];
+                        bool inMask = j < 32 ? ((s.MaskLo >> j) & 1u) != 0 : ((s.MaskHi >> (j - 32)) & 1u) != 0;
+                        if (inMask) w += wt[k];
+                    }
+
+                    if (w < 0.5f) continue;
+                    y0 = Mathf.Min(y0, Data.Mean[i].y);
+                    y1 = Mathf.Max(y1, Data.Mean[i].y);
+                }
+
+                hlYMin = y0 < y1 ? y0 : 0f;
+                hlYMax = y0 < y1 ? y1 : 1f;
+            }
+        }
+
         static readonly List<SkinnedSplatAvatar> Live = new();
         static bool hooked;
 
@@ -218,6 +267,9 @@ namespace HmSplats
 
             floatSplats = new TextAsset(splats.Reinterpret<byte>(16).AsReadOnlySpan()) { name = $"{name} canonical splats" };
             floatSh = new TextAsset(sh.Reinterpret<byte>(4).AsReadOnlySpan()) { name = $"{name} canonical sh" };
+            shBaseBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, n * 3, 4) { name = $"{name} base sh" };
+            shBaseBuffer.SetData(sh);
+            tintKernel = compute.FindKernel("Tint");
             canon.Dispose();
             splats.Dispose();
             sh.Dispose();
@@ -413,7 +465,7 @@ namespace HmSplats
             skinnedAtFrame = Time.frameCount;
             SplatSkinning.SkinMatrices(bones, Data.RestJoints, Data.Parents, skin);
             bool hairLive = PrepareHair();
-            bool same = hasLast && appliedHairMode == HairMode && Mathf.Approximately(appliedOpacityScale, OpacityScale) && appliedHairLive == hairLive;
+            bool same = !(hlOn || hlWasOn) && hasLast && appliedHairMode == HairMode && Mathf.Approximately(appliedOpacityScale, OpacityScale) && appliedHairLive == hairLive;
             for (int j = 0; same && j < skin.Length; j++) same = skin[j] == lastSkin[j];
             if (same && hairLive)
             {
@@ -436,6 +488,26 @@ namespace HmSplats
             compute.SetInt(HairModeId, (int)HairMode);
             compute.SetFloat(OpacityScaleId, OpacityScale);
             compute.Dispatch(kernel, (Data.Count + 127) / 128, 1, 1);
+            if (hlOn || hlWasOn)
+            {
+                // the highlight pass reads the untouched base colours and writes this frame's SH (all Gaussians: no highlight = the base)
+                HighlightState h = hlOn ? hl : default;
+                compute.SetBuffer(tintKernel, CanonId, canonBuffer);
+                compute.SetBuffer(tintKernel, "_ShBase", shBaseBuffer);
+                compute.SetBuffer(tintKernel, "_Sh", frame.SH);
+                compute.SetInt(CountId, Data.Count);
+                compute.SetInt("_HlMaskLo", unchecked((int)(hlOn ? h.MaskLo : 0u)));
+                compute.SetInt("_HlMaskHi", unchecked((int)(hlOn ? h.MaskHi : 0u)));
+                compute.SetVector("_HlColour", h.Colour);
+                compute.SetBuffer(tintKernel, OutId, frame.Splats);
+                compute.SetFloat("_HlPov", hlOn ? h.Pov : 0f);
+                compute.SetVector("_HlParams", new Vector4(hlOn ? h.Strength : 0f, h.Steady, h.BandGain, h.Band));
+                compute.SetVector("_HlRange", new Vector4(hlYMin, hlYMax, h.Time, Mathf.Max(0.05f, h.BandWidth)));
+                compute.Dispatch(tintKernel, (Data.Count + 127) / 128, 1, 1);
+                hlWasOn = hlOn;
+                if (!hlOn) hasLast = false;   // the glow-only opacity must be rebuilt by the next skin pass
+            }
+
             HairLive = hairLive;
             if (hairLive)
             {
@@ -526,6 +598,7 @@ namespace HmSplats
             if (Renderer != null) Renderer.SetDeformation(null);
             Live.Remove(this);
             canonBuffer?.Dispose();
+            shBaseBuffer?.Dispose();
             skinBuffer?.Dispose();
             hairBindBuffer?.Dispose();
             hairSegBuffer?.Dispose();

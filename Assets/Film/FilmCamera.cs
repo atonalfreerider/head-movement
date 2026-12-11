@@ -799,10 +799,12 @@ public class FilmCamera
         int i0 = Mathf.FloorToInt(u), i1 = Mathf.Min(ax.Count - 1, i0 + 1);
         float k = u - i0;
         float cx = Mathf.Lerp(ax[i0].Value<float>(), ax[i1].Value<float>(), k), cy = Mathf.Lerp(ay[i0].Value<float>(), ay[i1].Value<float>(), k);
-        float z = Mathf.Max(1f, Mathf.Lerp(az[i0].Value<float>(), az[i1].Value<float>(), k));
+        // "zmin" (< 1): the vertical film may show the whole width of a landscape clip, letterboxed, when the couple is wider than the 9:16 window
+        float zmin = Vertical ? Mathf.Clamp(FilmDirection.F(crop["zmin"], 1f), 0.3f, 1f) : 1f;
+        float z = Mathf.Max(zmin, Mathf.Lerp(az[i0].Value<float>(), az[i1].Value<float>(), k));
         sources.TryGetAspect(cam, out float aspect);
         if (!Vertical && PortraitZoom > 1.001f && aspect < 1f) z = Mathf.Max(z, Mathf.Min(z * PortraitZoom, PortraitZoomMax));
-        if (z < 1.001f && Mathf.Abs(cx) < 1e-3f && Mathf.Abs(cy) < 1e-3f) return;
+        if (Mathf.Abs(z - 1f) < 0.001f && Mathf.Abs(cx) < 1e-3f && Mathf.Abs(cy) < 1e-3f) return;
         float tanV = Mathf.Tan(pov.Fov * 0.5f * Mathf.Deg2Rad), tanH = tanV * aspect;
         if (!Vertical)
         {

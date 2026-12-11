@@ -820,6 +820,11 @@ public sealed class SplatDancers : MonoBehaviour
         return 0f;
     }
 
+    /// <summary>a glow-only POV call-out (Annotation3D.SplatGlow) keeps the composite on so the lit region's Gaussians show over the video; every other
+    /// Gaussian of both dancers is faded out by the Tint pass (HM_SkinSplats.compute _HlPov)</summary>
+    public static float GlowKeep;
+    public static int GlowKeepFrame = -100;
+
     public static float FilmVideoFade()
     {
         FilmDirector fd = FilmDirector.Instance;
@@ -857,7 +862,7 @@ public sealed class SplatDancers : MonoBehaviour
                 return fade;
             }
             case OpacityModes.Opaque:
-                return FilmVideoFade();
+                return Mathf.Max(FilmVideoFade(), Time.frameCount - GlowKeepFrame <= 2 ? GlowKeep : 0f);
             default:
                 return 1f;
         }
@@ -1149,7 +1154,8 @@ public sealed class SplatDancers : MonoBehaviour
                 continue;
             }
 
-            bool show = splatsOn && !fellBack && e.Splat != null && e.Avatar.Visible && group != null;
+            bool glowKeep = Time.frameCount - GlowKeepFrame <= 2 && GlowKeep > 0.01f;   // a glow-only POV call-out draws the lit region of the splats
+            bool show = splatsOn && !fellBack && e.Splat != null && (e.Avatar.Visible || glowKeep) && group != null;
             if (e.Splat != null)
             {
                 if (e.Splat.gameObject.activeSelf != show) e.Splat.gameObject.SetActive(show);

@@ -5,6 +5,7 @@
 #pragma kernel Skin
 #pragma kernel SkinHair
 #pragma kernel HairSegments
+#pragma kernel Tint
 
 struct Canon
 {
@@ -198,4 +199,49 @@ void SkinHair(uint3 tid : SV_DispatchThreadID)
     s.positionOpacity.xyz = lerp(pr, p, a);
     s.rotation = normalize(lerp(qr, q, a));
     _Out[i] = s;
+}
+
+
+// Tint (anatomical call-outs of the film, owner 2026-12-11: "the glow ... conformed to the Gaussian splat"): recolours the Gaussians of a body
+// region - those whose skinning weights lie on the named joints - with a pulsing, travelling glow; writes the DC colour of the frame's SH buffer
+// from the untouched base colours, so a Gaussian outside the region (or any frame with no highlight) shows its own colour.
+StructuredBuffer<float> _ShBase;
+RWStructuredBuffer<float> _Sh;
+uint _HlMaskLo, _HlMaskHi;     // joints 0..31 / 32..54 of the region
+float4 _HlColour;              // rgb glow colour (display space)
+float4 _HlParams;              // x strength 0..1, y steady glow, z travelling-band gain, w band centre 0..1 along the region's height
+float _HlPov;                  // 0..1: how much a splat OUTSIDE the glowing region disappears (a POV shot: only the lit region is drawn, as light over the video)
+float4 _HlRange;               // x region y min (canonical), y region y max, z time (s), w band width (0..1)
+
+float HlHash(uint i)
+{
+    i = (i ^ 61u) ^ (i >> 16); i *= 9u; i = i ^ (i >> 4); i *= 0x27d4eb2du; i = i ^ (i >> 15);
+    return (i & 0xffffu) / 65535.0;
+}
+
+float JointIn(uint j) { return j < 32u ? ((_HlMaskLo >> j) & 1u) : ((_HlMaskHi >> (j - 32u)) & 1u); }
+
+[numthreads(128, 1, 1)]
+void Tint(uint3 tid : SV_DispatchThreadID)
+{
+    uint i = tid.x;
+    if (i >= _Count) return;
+    float3 b = float3(_ShBase[i * 3], _ShBase[i * 3 + 1], _ShBase[i * 3 + 2]);
+    Canon c = _Canon[i];
+    float r = c.weights.x * JointIn(c.joints.x) + c.weights.y * JointIn(c.joints.y) + c.weights.z * JointIn(c.joints.z) + c.weights.w * JointIn(c.joints.w);
+    r = smoothstep(0.12, 0.88, r);
+    float yn = saturate((c.meanOpacity.y - _HlRange.x) / max(_HlRange.y - _HlRange.x, 1e-3));
+    float d = (yn - _HlParams.w) / max(_HlRange.w, 1e-3);
+    float band = exp(-d * d);
+    float spark = 0.88 + 0.12 * sin(_HlRange.z * 9.0 + HlHash(i) * 6.2831);
+    float amt = saturate(r * _HlParams.x * (_HlParams.y + _HlParams.z * band) * spark);
+    // the glow colour pushed over-bright so it reads as light, not paint (DC: colour = 0.5 + 0.28209479 * sh)
+    float3 target = (_HlColour.rgb * 1.35 - 0.5) / 0.28209479;
+    float3 o = lerp(b, target, amt);
+    _Sh[i * 3] = o.x; _Sh[i * 3 + 1] = o.y; _Sh[i * 3 + 2] = o.z;
+    // glow-only (POV shots, owner 2026-12-11): the dancer's own clothed, haired Gaussians in the region glow over the video; all others vanish
+    float glowA = saturate(r * _HlParams.x * 1.6);
+    Splat sp = _Out[i];
+    sp.positionOpacity.w *= lerp(1.0, glowA, _HlPov);
+    _Out[i] = sp;
 }

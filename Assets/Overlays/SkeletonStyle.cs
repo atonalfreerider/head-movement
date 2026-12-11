@@ -634,6 +634,10 @@ public class SkeletonLegend : MonoBehaviour
     /// <summary>distance (px) of the legend's right edge from the screen's right edge (the film's 16:9 sets its title-safe margin)</summary>
     public static float RightMargin = 14f;
 
+    static int drawnFrame = -10;
+    /// <summary>true while the legend was drawn in the last frames (the film's call-out labels avoid its rectangle)</summary>
+    public static bool IsDrawn => Time.frameCount - drawnFrame <= 2;
+
     /// <summary>legend rectangle (playtests: no overlap with the tour label)</summary>
     public static Rect Area => new(Screen.width - RightMargin - 300 * Scale, TopOffset(), 300 * Scale, 74 * Scale);
 
@@ -686,6 +690,7 @@ public class SkeletonLegend : MonoBehaviour
 
         Color oldColour = GUI.color;
         if (Alpha < 0.999f) GUI.color = new Color(oldColour.r, oldColour.g, oldColour.b, oldColour.a * Mathf.Clamp01(Alpha));
+        drawnFrame = Time.frameCount;
         GUI.Box(r, GUIContent.none);
         GUI.Label(new Rect(r.x + 8, r.y + 4, w - 16, 20), "Skeleton load - ESTIMATED from motion");
         GUI.DrawTexture(new Rect(r.x + 8, r.y + 26, w - 16, 12), bar);

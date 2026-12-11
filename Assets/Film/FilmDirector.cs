@@ -143,6 +143,7 @@ public class FilmDirector : MonoBehaviour
         public float Avatar = 0.35f, Skeleton = 1f, Graph, Glyphs, Contacts = 1f; // Contacts: the hand-contact lights (layer "hand_contacts")
         public bool Physics, Floor, Timing, Tension, Counterbalance, Traces, Neck, Axis, Record, AllPivots, Moves = true, Inset, BeatCounter;
         public bool Grid = true;                                        // the floor's cross grid + plane (layer "grid")
+        public float Occlude;                                           // layer "occlude_skeleton": bodies hide the skeleton lines behind them (POV shots)
         public float Lines = 1f;                                        // the skeleton lines' own width factor (layer "skeleton_lines", 0 = hidden; the avatars stay)
         public bool? Room;                                              // the capture's room mesh (layer "room"); null = leave the viewer's own setting (the demo and the recap)
         public bool? Rhythm;                                            // the live rhythm score HUD + final card (layer "rhythm_score"); null = the viewer's own setting
@@ -183,6 +184,7 @@ public class FilmDirector : MonoBehaviour
     public FilmDirection Direction => direction;
     public FilmClock Clock => clock;
     public FilmTargets Targets => targets;
+    public HeadMovement Hm => hm;
     public FilmCamera FilmCam => filmCamera;
     public FilmCameraSource Sources => sources;
     public Annotation3D Annotations => annotations;
@@ -721,6 +723,7 @@ public class FilmDirector : MonoBehaviour
         if (s.Layers["rhythm_score"] != null) l.Rhythm = s.LayerBool("rhythm_score", false);
         l.RhythmRings = s.LayerBool("rhythm_rings", false);
         l.Lines = Mathf.Clamp01(s.LayerFloat("skeleton_lines", 1f));
+        l.Occlude = s.LayerBool("occlude_skeleton", false) ? 1f : 0f;
         l.FcLabelsCurrent = s.LayerString("floorcraft_labels", "all") == "current";
         l.TWidth = s.LayerFloat("t_width_m", float.NaN);
         l.OldTWidth = s.LayerFloat("old_t_width_m", float.NaN);
@@ -1054,6 +1057,7 @@ public class FilmDirector : MonoBehaviour
         }
 
         float lines = skeleton * value(x => x.Lines) * dipNow;
+        BodyOccluder.Apply(hm, value(x => x.Occlude) > 0.5f);
         float limb = value(x => x.LimbScale);
         if (Mathf.Abs(lines - skeletonNow) > 1e-3f || Mathf.Abs(limb - limbNow) > 1e-3f) SetSkeletonWidth(lines, limb);
         float contacts = value(x => x.Contacts);
